@@ -1,6 +1,5 @@
 import tempfile
 import unittest
-from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
@@ -158,10 +157,9 @@ class ManagementTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_new_checks_in_same_second_have_distinct_generations(self):
         with (
-            patch.object(bot, "datetime") as clock,
+            patch.object(bot, "utc_timestamp", return_value=100),
             patch.object(bot, "update_raid_messages", new=AsyncMock(return_value=True)),
         ):
-            clock.now.return_value = datetime.fromtimestamp(100, timezone.utc)
             await bot.readycheck.callback(self.event)
             first = (await bot.fetch_signup(123))["ready_check_started_at"]
             await bot.readycheck.callback(self.event)

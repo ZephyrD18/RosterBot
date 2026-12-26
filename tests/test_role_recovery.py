@@ -1,7 +1,6 @@
 import asyncio
 import tempfile
 import unittest
-from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
@@ -203,9 +202,8 @@ class RoleRecoveryTests(unittest.IsolatedAsyncioTestCase):
         with (
             patch.object(bot.bot, "get_guild", return_value=guild),
             patch.object(bot.bot, "is_ready", return_value=ready),
-            patch.object(bot, "datetime") as clock,
+            patch.object(bot, "utc_timestamp", return_value=at),
         ):
-            clock.now.return_value = datetime.fromtimestamp(at, timezone.utc)
             return await bot.retry_pending_role_updates(due_at=at)
 
     def test_retry_delay_doubles_up_to_six_hours(self):
@@ -277,10 +275,9 @@ class RoleRecoveryTests(unittest.IsolatedAsyncioTestCase):
             patch.object(bot.bot, "wait_until_ready", new=AsyncMock()),
             patch.object(bot.bot, "is_closed", side_effect=[False, True]),
             patch.object(bot, "retry_pending_role_updates", new=AsyncMock(return_value=[])) as retry,
-            patch.object(bot, "datetime") as clock,
+            patch.object(bot, "utc_timestamp", return_value=1_000_000),
             patch.object(bot.asyncio, "sleep", new=AsyncMock()),
         ):
-            clock.now.return_value = datetime.fromtimestamp(1_000_000, timezone.utc)
             await bot.role_recovery_loop()
         retry.assert_awaited_once_with(due_at=1_000_000)
 

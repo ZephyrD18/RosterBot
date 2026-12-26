@@ -80,7 +80,7 @@ class HelperTests(unittest.TestCase):
             def now(cls, tz=None):
                 return datetime(2027, 1, 1, 1, tzinfo=timezone.utc).astimezone(tz)
 
-        with patch.object(bot, "datetime", FrozenDatetime):
+        with patch.object(bot, "utc_timestamp", return_value=FrozenDatetime.now(timezone.utc).timestamp()):
             self.assertEqual(bot.parse_raid_date("12/31"), date(2026, 12, 31))
 
     def test_yearless_dates_never_roll_forward_to_another_year(self):
@@ -89,7 +89,7 @@ class HelperTests(unittest.TestCase):
             def now(cls, tz=None):
                 return datetime(2026, 10, 25, 0, 30, tzinfo=timezone.utc).astimezone(tz)
 
-        with patch.object(bot, "datetime", FrozenDatetime):
+        with patch.object(bot, "utc_timestamp", return_value=FrozenDatetime.now(timezone.utc).timestamp()):
             for value in ("10/24", "Oct 24", "October 24"):
                 with self.subTest(value=value):
                     self.assertEqual(bot.parse_raid_date(value), date(2026, 10, 24))
@@ -107,7 +107,7 @@ class HelperTests(unittest.TestCase):
             def now(cls, tz=None):
                 return datetime(2028, 1, 1, 12, tzinfo=timezone.utc).astimezone(tz)
 
-        with patch.object(bot, "datetime", FrozenDatetime):
+        with patch.object(bot, "utc_timestamp", return_value=FrozenDatetime.now(timezone.utc).timestamp()):
             self.assertEqual(bot.parse_raid_date("2/29"), date(2028, 2, 29))
             self.assertEqual(bot.parse_raid_date("Feb 29"), date(2028, 2, 29))
 

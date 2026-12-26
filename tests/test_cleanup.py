@@ -1,7 +1,6 @@
 import asyncio
 import tempfile
 import unittest
-from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
@@ -46,9 +45,8 @@ class CleanupTests(unittest.IsolatedAsyncioTestCase):
             patch.object(bot, "fetch_raid_channel", new=AsyncMock(return_value=channel)),
             patch.object(bot, "delete_raid_messages", new=AsyncMock()) as posts,
             patch.object(bot, "remove_all_raid_roles", new=AsyncMock(return_value=[])),
-            patch.object(bot, "datetime") as clock,
+            patch.object(bot, "utc_timestamp", return_value=1_000_000),
         ):
-            clock.now.return_value = datetime.fromtimestamp(1_000_000, timezone.utc)
             await bot.send_due_reminders()
         posts.assert_not_awaited()
         self.assertIsNone(await bot.fetch_signup(123))
@@ -68,9 +66,8 @@ class CleanupTests(unittest.IsolatedAsyncioTestCase):
             patch.object(bot, "fetch_raid_channel", new=AsyncMock(return_value=None)),
             patch.object(bot.bot, "get_guild", return_value=self.event.guild) as get_guild,
             patch.object(bot, "remove_all_raid_roles", new=AsyncMock(return_value=[])) as remove,
-            patch.object(bot, "datetime") as clock,
+            patch.object(bot, "utc_timestamp", return_value=1_000_000),
         ):
-            clock.now.return_value = datetime.fromtimestamp(1_000_000, timezone.utc)
             await bot.process_due_raid(123)
         get_guild.assert_called_once_with(1)
         remove.assert_awaited_once()
@@ -84,9 +81,8 @@ class CleanupTests(unittest.IsolatedAsyncioTestCase):
             patch.object(bot.bot, "get_guild", return_value=self.event.guild),
             patch.object(bot, "delete_raid_messages", new=AsyncMock()) as posts,
             patch.object(bot, "remove_all_raid_roles", new=AsyncMock(return_value=[])) as remove,
-            patch.object(bot, "datetime") as clock,
+            patch.object(bot, "utc_timestamp", return_value=self.raid["scheduled_at"] + 7200),
         ):
-            clock.now.return_value = datetime.fromtimestamp(self.raid["scheduled_at"] + 7200, timezone.utc)
             await bot.process_due_raid(123)
         posts.assert_not_awaited()
         remove.assert_awaited_once()
@@ -98,10 +94,9 @@ class CleanupTests(unittest.IsolatedAsyncioTestCase):
             patch.object(bot.bot, "get_channel", return_value=None),
             patch.object(bot.bot, "fetch_channel", new=AsyncMock(side_effect=bot.discord.Forbidden(response, "Cannot access"))),
             patch.object(bot, "remove_all_raid_roles", new=AsyncMock()) as remove,
-            patch.object(bot, "datetime") as clock,
+            patch.object(bot, "utc_timestamp", return_value=self.raid["scheduled_at"] + 7200),
             self.assertLogs("rosterbot", level="WARNING"),
         ):
-            clock.now.return_value = datetime.fromtimestamp(self.raid["scheduled_at"] + 7200, timezone.utc)
             await bot.process_due_raid(123)
         remove.assert_not_awaited()
         saved = await bot.fetch_signup(123)
@@ -116,11 +111,11 @@ class CleanupTests(unittest.IsolatedAsyncioTestCase):
         with (
             patch.object(bot.bot, "get_channel", return_value=None),
             patch.object(bot.bot, "fetch_channel", new=fetch),
-            patch.object(bot, "datetime") as clock,
+            patch.object(bot, "utc_timestamp") as clock,
             self.assertLogs("rosterbot", level="WARNING"),
         ):
             for at in (expired, expired + 59, expired + 60):
-                clock.now.return_value = datetime.fromtimestamp(at, timezone.utc)
+                clock.return_value = at
                 await bot.send_due_reminders()
         self.assertEqual(fetch.await_count, 2)
         saved = await bot.fetch_signup(123)
@@ -135,11 +130,11 @@ class CleanupTests(unittest.IsolatedAsyncioTestCase):
             patch.object(bot, "fetch_raid_channel", new=AsyncMock(return_value=None)),
             patch.object(bot.bot, "get_guild", return_value=self.event.guild),
             patch.object(bot, "remove_all_raid_roles", new=AsyncMock(return_value=["Discord unavailable"])) as remove,
-            patch.object(bot, "datetime") as clock,
+            patch.object(bot, "utc_timestamp") as clock,
             self.assertLogs("rosterbot", level="WARNING"),
         ):
             for at in (1_000_000, 1_000_030):
-                clock.now.return_value = datetime.fromtimestamp(at, timezone.utc)
+                clock.return_value = at
                 await bot.send_due_reminders()
         remove.assert_awaited_once()
         self.assertEqual((await bot.fetch_signup(123))["cleanup_retry_at"], 1_000_060)
@@ -157,14 +152,14 @@ class CleanupTests(unittest.IsolatedAsyncioTestCase):
             patch.object(bot.bot, "get_guild", return_value=None),
             patch.object(bot.bot, "get_channel", return_value=None),
             patch.object(bot.bot, "fetch_channel", new=fetch),
-            patch.object(bot, "datetime") as clock,
+            patch.object(bot, "utc_timestamp") as clock,
             self.assertLogs("rosterbot", level="INFO") as logs,
         ):
             for at in (expired, expired + week - 1000):
-                clock.now.return_value = datetime.fromtimestamp(at, timezone.utc)
+                clock.return_value = at
                 await bot.send_due_reminders()
             self.assertIsNotNone(await bot.fetch_signup(123))
-            clock.now.return_value = datetime.fromtimestamp(expired + week + 1000, timezone.utc)
+            clock.return_value = expired + week + 1000
             await bot.send_due_reminders()
         fetch.assert_not_awaited()
         self.assertIsNone(await bot.fetch_signup(123))

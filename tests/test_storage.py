@@ -2,7 +2,6 @@ import asyncio
 import gc
 import tempfile
 import unittest
-from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
@@ -50,8 +49,7 @@ class StorageTests(unittest.IsolatedAsyncioTestCase):
         self.directory.cleanup()
 
     async def run_reminders(self, now):
-        with patch.object(bot, "datetime") as clock:
-            clock.now.return_value = datetime.fromtimestamp(now, timezone.utc)
+        with patch.object(bot, "utc_timestamp", return_value=now):
             await bot.send_due_reminders()
 
     async def test_fresh_database_omits_removed_features_and_indexes_channel_lookup(self):
@@ -193,14 +191,10 @@ class StorageTests(unittest.IsolatedAsyncioTestCase):
         raid = make_raid(scheduled_at=now + 240)
         await bot.insert_raid(raid)
         with (
-            patch.object(bot, "datetime") as clock,
+            patch.object(bot, "utc_timestamp", side_effect=[now, now + 600]),
             patch.object(bot, "fetch_scheduled_raids", new=AsyncMock(return_value=[raid])),
             patch.object(bot, "fetch_raid_channel", new=AsyncMock()) as channel,
         ):
-            clock.now.side_effect = [
-                datetime.fromtimestamp(now, timezone.utc),
-                datetime.fromtimestamp(now + 600, timezone.utc),
-            ]
             await bot.send_due_reminders()
 
         channel.assert_not_awaited()
@@ -212,14 +206,13 @@ class StorageTests(unittest.IsolatedAsyncioTestCase):
         lock = bot.get_raid_lock(123)
         await lock.acquire()
         with (
-            patch.object(bot, "datetime") as clock,
+            patch.object(bot, "utc_timestamp", return_value=now) as clock,
             patch.object(bot, "fetch_raid_channel", new=AsyncMock()) as channel,
         ):
-            clock.now.return_value = datetime.fromtimestamp(now, timezone.utc)
             task = asyncio.create_task(bot.process_due_raid(123))
             try:
                 await asyncio.sleep(0)
-                clock.now.return_value = datetime.fromtimestamp(now + 600, timezone.utc)
+                clock.return_value = now + 600
             finally:
                 lock.release()
             await task
@@ -236,11 +229,9 @@ class StorageTests(unittest.IsolatedAsyncioTestCase):
             with self.subTest(seconds_until=seconds_until, delay=delay):
                 await bot.insert_raid(make_raid(message_id, now + seconds_until))
                 channel = SimpleNamespace(guild=None, send=AsyncMock(return_value=SimpleNamespace(id=1000, delete=AsyncMock())))
-                with patch.object(bot, "datetime") as clock:
-                    clock.now.return_value = datetime.fromtimestamp(now, timezone.utc)
-
+                with patch.object(bot, "utc_timestamp", return_value=now) as clock:
                     async def delayed_channel(raid, delay=delay, channel=channel):
-                        clock.now.return_value = datetime.fromtimestamp(now + delay, timezone.utc)
+                        clock.return_value = now + delay
                         return channel
 
                     with patch.object(bot, "fetch_raid_channel", new=delayed_channel):

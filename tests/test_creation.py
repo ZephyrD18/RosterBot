@@ -131,7 +131,7 @@ class CreationTests(unittest.IsolatedAsyncioTestCase):
             def now(cls, tz=None):
                 return datetime(2026, 10, 25, 0, 30, tzinfo=timezone.utc).astimezone(tz)
 
-        with patch.object(bot, "datetime", FrozenDatetime):
+        with patch.object(bot, "utc_timestamp", return_value=FrozenDatetime.now(timezone.utc).timestamp()):
             await bot.create_raid(self.interaction, "Test raid", "10/24", "5:35PM")
 
         raid = await bot.fetch_signup(123)
@@ -145,7 +145,7 @@ class CreationTests(unittest.IsolatedAsyncioTestCase):
             def now(cls, tz=None):
                 return datetime(2026, 10, 25, 0, 30, tzinfo=timezone.utc).astimezone(tz)
 
-        with patch.object(bot, "datetime", FrozenDatetime):
+        with patch.object(bot, "utc_timestamp", return_value=FrozenDatetime.now(timezone.utc).timestamp()):
             await bot.create_raid(self.interaction, "Test raid", "10/24", "5:25PM")
 
         self.interaction.channel.send.assert_not_awaited()

@@ -1,7 +1,6 @@
 import asyncio
 import tempfile
 import unittest
-from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
@@ -82,10 +81,9 @@ class StartReminderTests(unittest.IsolatedAsyncioTestCase):
 
     async def process(self, at):
         with (
-            patch.object(bot, "datetime") as clock,
+            patch.object(bot, "utc_timestamp", return_value=at),
             patch.object(bot, "fetch_raid_channel", new=AsyncMock(return_value=self.channel)),
         ):
-            clock.now.return_value = datetime.fromtimestamp(at, timezone.utc)
             await bot.process_due_raid(123)
 
     def test_open_slot_pings_every_standby_player_once_whatever_their_roles(self):
@@ -386,14 +384,12 @@ class StartReminderTests(unittest.IsolatedAsyncioTestCase):
         await bot.insert_raid(raid)
         original_send = self.channel.send
         with (
-            patch.object(bot, "datetime") as clock,
+            patch.object(bot, "utc_timestamp", return_value=self.now) as clock,
             patch.object(bot, "fetch_raid_channel", new=AsyncMock(return_value=self.channel)),
         ):
-            clock.now.return_value = datetime.fromtimestamp(self.now, timezone.utc)
-
             async def delayed_send(content=None, **kwargs):
                 message = await original_send(content, **kwargs)
-                clock.now.return_value = datetime.fromtimestamp(self.now + 2, timezone.utc)
+                clock.return_value = self.now + 2
                 return message
 
             with patch.object(self.channel, "send", new=delayed_send):
@@ -406,15 +402,11 @@ class StartReminderTests(unittest.IsolatedAsyncioTestCase):
         await bot.insert_raid(self.raid(scheduled_at=self.now + 200) | {"signup_message_id": 222})
         order = []
         with (
-            patch.object(bot, "datetime") as clock,
+            patch.object(bot, "utc_timestamp", return_value=self.now),
             patch.object(bot, "process_due_raid", new=AsyncMock(side_effect=order.append)),
         ):
-            clock.now.return_value = datetime.fromtimestamp(self.now, timezone.utc)
             await bot.send_due_reminders()
         self.assertEqual(order, [222, 111])
-
-    def moving_clock(self, clock, current):
-        clock.now.side_effect = lambda tz=None: datetime.fromtimestamp(current[0], timezone.utc)
 
     async def test_reminder_delayed_past_the_start_is_logged(self):
         await bot.insert_raid(self.raid(scheduled_at=self.now + 100))
@@ -425,11 +417,10 @@ class StartReminderTests(unittest.IsolatedAsyncioTestCase):
             return self.channel
 
         with (
-            patch.object(bot, "datetime") as clock,
+            patch.object(bot, "utc_timestamp", side_effect=lambda: current[0]),
             patch.object(bot, "fetch_raid_channel", new=AsyncMock(side_effect=slow_channel)),
             self.assertLogs("rosterbot", level="WARNING") as logs,
         ):
-            self.moving_clock(clock, current)
             await bot.process_due_raid(123)
         self.assertEqual(self.channel.sent, [])
         self.assertIn("started before it could be sent", logs.output[0])
@@ -448,12 +439,11 @@ class StartReminderTests(unittest.IsolatedAsyncioTestCase):
             return message
 
         with (
-            patch.object(bot, "datetime") as clock,
+            patch.object(bot, "utc_timestamp", side_effect=lambda: current[0]),
             patch.object(bot, "fetch_raid_channel", new=AsyncMock(return_value=self.channel)),
             patch.object(self.channel, "send", new=send),
             self.assertLogs("rosterbot", level="WARNING") as logs,
         ):
-            self.moving_clock(clock, current)
             await bot.process_due_raid(123)
         self.assertTrue(self.channel.messages[1000].deleted)
         self.assertIn("started before it could be sent", "\n".join(logs.output))
@@ -462,10 +452,9 @@ class StartReminderTests(unittest.IsolatedAsyncioTestCase):
         raid = self.raid(scheduled_at=self.now + 12)
         await bot.insert_raid(raid)
         with (
-            patch.object(bot, "datetime") as clock,
+            patch.object(bot, "utc_timestamp", return_value=self.now),
             patch.object(bot, "fetch_raid_channel", new=AsyncMock(return_value=self.channel)),
         ):
-            clock.now.return_value = datetime.fromtimestamp(self.now, timezone.utc)
             next_start = await bot.send_due_reminders()
         self.assertEqual(next_start, self.now + 12)
 
@@ -474,10 +463,9 @@ class StartReminderTests(unittest.IsolatedAsyncioTestCase):
             patch.object(bot.bot, "wait_until_ready", new=AsyncMock()),
             patch.object(bot.bot, "is_closed", side_effect=[False, True]),
             patch.object(bot, "send_due_reminders", new=AsyncMock(return_value=self.now + 10)),
-            patch.object(bot, "datetime") as clock,
+            patch.object(bot, "utc_timestamp", return_value=self.now + 0.25),
             patch.object(bot.asyncio, "sleep", new=AsyncMock()) as sleep,
         ):
-            clock.now.return_value = datetime.fromtimestamp(self.now + 0.25, timezone.utc)
             await bot.reminder_loop()
         sleep.assert_awaited_once_with(9.75)
 
@@ -498,10 +486,9 @@ class StartReminderTests(unittest.IsolatedAsyncioTestCase):
             patch.object(bot.bot, "wait_until_ready", new=AsyncMock()),
             patch.object(bot.bot, "is_closed", return_value=False),
             patch.object(bot, "retry_pending_role_updates", new=blocked_recovery),
-            patch.object(bot, "datetime") as clock,
+            patch.object(bot, "utc_timestamp", return_value=self.now),
             patch.object(bot, "fetch_raid_channel", new=AsyncMock(return_value=self.channel)),
         ):
-            clock.now.return_value = datetime.fromtimestamp(self.now, timezone.utc)
             task = asyncio.create_task(bot.role_recovery_loop())
             try:
                 await asyncio.wait_for(recovery_started.wait(), timeout=1)

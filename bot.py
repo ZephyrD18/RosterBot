@@ -623,7 +623,7 @@ async def retry_role_update(update: dict) -> str | None:
 
 async def defer_role_update(update: dict) -> None:
     # Callers hold the member/role lock.
-    now = int(datetime.now(timezone.utc).timestamp())
+    current_time = now()
     key = (update["guild_id"], update["user_id"], update["role_id"])
     async with aiosqlite.connect(DB_PATH) as db:
         async with db.execute(
@@ -632,8 +632,8 @@ async def defer_role_update(update: dict) -> None:
             row = await cursor.fetchone()
         if row is None:
             return
-        failing_since = row[1] or now
-        if bot_left_guild(update["guild_id"]) and now - failing_since >= DEPARTED_SERVER_RETENTION_SECONDS:
+        failing_since = row[1] or current_time
+        if bot_left_guild(update["guild_id"]) and current_time - failing_since >= DEPARTED_SERVER_RETENTION_SECONDS:
             await db.execute("DELETE FROM role_retries WHERE guild_id = ? AND user_id = ? AND role_id = ?", key)
             logger.info("Dropped a saved role update for server %s after a week without access", update["guild_id"])
         else:
@@ -643,7 +643,7 @@ async def defer_role_update(update: dict) -> None:
                 UPDATE role_retries SET attempts = ?, next_attempt_at = ?, failing_since = ?
                 WHERE guild_id = ? AND user_id = ? AND role_id = ?
                 """,
-                (attempts, now + retry_delay(attempts), failing_since, *key),
+                (attempts, current_time + retry_delay(attempts), failing_since, *key),
             )
         await db.commit()
 
@@ -1232,6 +1232,14 @@ async def backfill_raid_guilds():
 
 # --- Scheduling and input validation ---
 
+def utc_timestamp() -> float:
+    return datetime.now(timezone.utc).timestamp()
+
+
+def now() -> int:
+    return int(utc_timestamp())
+
+
 def first_sunday(year: int, month: int):
     first_day = datetime(year, month, 1).date()
     days_until_sunday = (6 - first_day.weekday()) % 7
@@ -1278,12 +1286,12 @@ def parse_raid_date(date_text: str) -> date:
         except ValueError:
             pass
 
-    now = datetime.now(timezone.utc)
-    dst_start, dst_end = us_daylight_transitions(now.year)
+    utc_now = datetime.fromtimestamp(utc_timestamp(), timezone.utc)
+    dst_start, dst_end = us_daylight_transitions(utc_now.year)
     dst_start_utc = dst_start.replace(tzinfo=timezone.utc) - timedelta(hours=PACIFIC_STANDARD_OFFSET)
     dst_end_utc = dst_end.replace(tzinfo=timezone.utc) - timedelta(hours=PACIFIC_DAYLIGHT_OFFSET)
-    offset_hours = PACIFIC_DAYLIGHT_OFFSET if dst_start_utc <= now < dst_end_utc else PACIFIC_STANDARD_OFFSET
-    today = now.astimezone(timezone(timedelta(hours=offset_hours))).date()
+    offset_hours = PACIFIC_DAYLIGHT_OFFSET if dst_start_utc <= utc_now < dst_end_utc else PACIFIC_STANDARD_OFFSET
+    today = utc_now.astimezone(timezone(timedelta(hours=offset_hours))).date()
     if clean_date.casefold() == "today":
         return today
 
@@ -1344,7 +1352,8 @@ def schedule_text(raid: dict, *, countdown: bool = True) -> str:
 
 
 def choose_reminder_offset(scheduled_at: int, now: int | None = None) -> int | None:
-    current_timestamp = now if now is not None else int(datetime.now(timezone.utc).timestamp())
+    # The parameter shadows now(), so read the clock directly.
+    current_timestamp = now if now is not None else int(utc_timestamp())
     seconds_until_raid = scheduled_at - current_timestamp
     for seconds_before, _ in REMINDER_WINDOWS:
         if seconds_until_raid + REMINDER_SELECTION_GRACE_SECONDS >= seconds_before:
@@ -1728,10 +1737,10 @@ async def create_raid(
         if raid_name is None:
             raise ValueError("Raid name cannot be blank.")
         scheduled_at = parse_raid_datetime(date, time)
-        now = int(datetime.now(timezone.utc).timestamp())
-        if scheduled_at <= now:
+        current_time = now()
+        if scheduled_at <= current_time:
             raise ValueError("Choose a future raid date and time in Pacific Time (PT). Dates without a year use the current year; include the year for a later year.")
-        if scheduled_at > now + MAX_SCHEDULE_AHEAD_SECONDS:
+        if scheduled_at > current_time + MAX_SCHEDULE_AHEAD_SECONDS:
             raise ValueError(DISTANT_SCHEDULE_ERROR)
     except ValueError as exc:
         await interaction.followup.send(str(exc), ephemeral=True)
@@ -3097,8 +3106,7 @@ class ReadyCheckView(ErrorHandledView):
 
 
 async def start_ready_check(interaction: discord.Interaction, raid: dict) -> list[str]:
-    now = int(datetime.now(timezone.utc).timestamp())
-    generation = max(now, (raid.get("ready_check_started_at") or 0) + 1)
+    generation = max(now(), (raid.get("ready_check_started_at") or 0) + 1)
     raid["ready_check_started_at"] = generation
     for player in raid["signups"].values():
         player["ready_status"] = None
@@ -3172,10 +3180,10 @@ async def editraid(
                 changes["group_name"] = clean_short_text(None if group.strip() == "-" else group, "Group name", 50)
             if date is not None:
                 scheduled_at = parse_raid_datetime(date, time)
-                now = int(datetime.now(timezone.utc).timestamp())
-                if scheduled_at <= now:
+                current_time = now()
+                if scheduled_at <= current_time:
                     raise ValueError("Choose a future raid date and time in Pacific Time.")
-                if scheduled_at > now + MAX_SCHEDULE_AHEAD_SECONDS:
+                if scheduled_at > current_time + MAX_SCHEDULE_AHEAD_SECONDS:
                     raise ValueError(DISTANT_SCHEDULE_ERROR)
                 changes.update(date=date.strip(), time=time.strip(), scheduled_at=scheduled_at)
         except ValueError as exc:
@@ -3257,17 +3265,17 @@ class ReminderDeliveryError(Exception):
 
 async def send_reminder(channel, raid: dict, kind: str, *, deadline: int | None = None) -> list[discord.Message]:
     signed = list(raid["signups"].values())
-    batches = reminder_batches(raid, kind, int(datetime.now(timezone.utc).timestamp()))
+    batches = reminder_batches(raid, kind, now())
     sent = []
     for index, standby_players in enumerate(batches):
-        now = int(datetime.now(timezone.utc).timestamp())
-        if deadline is not None and now >= deadline:
+        current_time = now()
+        if deadline is not None and current_time >= deadline:
             logger.warning(MISSED_REMINDER_WARNING, raid["signup_message_id"])
             raise ReminderDeliveryError(await delete_created_messages(sent, f"missed {kind} reminder"))
         first = index == 0
         try:
             sent.append(await channel.send(
-                reminder_text(raid, kind, now, standby_players=standby_players, include_signed_players=first),
+                reminder_text(raid, kind, current_time, standby_players=standby_players, include_signed_players=first),
                 allowed_mentions=mentions_for([*signed, *standby_players] if first else standby_players),
             ))
         except discord.HTTPException as error:
@@ -3294,19 +3302,19 @@ def reminder_work_due(raid: dict, now: int) -> bool:
 
 
 async def send_due_reminders():
-    now = int(datetime.now(timezone.utc).timestamp())
-    snapshots = await fetch_scheduled_raids(now)
+    current_time = now()
+    snapshots = await fetch_scheduled_raids(current_time)
     future_starts = [raid["scheduled_at"] for raid in snapshots
-                     if raid.get("scheduled_at") is not None and raid["scheduled_at"] > now]
+                     if raid.get("scheduled_at") is not None and raid["scheduled_at"] > current_time]
     # Reminders have deadlines; cleanup and start-time deletions can wait behind them.
     snapshots.sort(key=lambda raid: (
-        bool(raid.get("cleanup_pending")) or (raid.get("scheduled_at") or 0) <= now,
+        bool(raid.get("cleanup_pending")) or (raid.get("scheduled_at") or 0) <= current_time,
         raid.get("scheduled_at") or 0,
     ))
     for snapshot in snapshots:
         try:
-            now = int(datetime.now(timezone.utc).timestamp())
-            if reminder_work_due(snapshot, now):
+            current_time = now()
+            if reminder_work_due(snapshot, current_time):
                 await process_due_raid(snapshot["signup_message_id"])
         except Exception:
             logger.exception("Reminder processing failed for %s", snapshot["signup_message_id"])
@@ -3319,7 +3327,7 @@ async def process_due_raid(signup_message_id: int):
         if not raid:
             return
 
-        now = int(datetime.now(timezone.utc).timestamp())
+        current_time = now()
         if raid.get("cleanup_pending"):
             channel = await fetch_raid_channel(raid)
             guild = getattr(channel, "guild", None)
@@ -3331,13 +3339,13 @@ async def process_due_raid(signup_message_id: int):
             if deleted:
                 logger.info("Completed post-raid cleanup for %s", signup_message_id)
             else:
-                await defer_raid_cleanup(raid, now)
+                await defer_raid_cleanup(raid, current_time)
             return
 
         scheduled_at = raid.get("scheduled_at")
         if scheduled_at is None:
             return
-        if now >= scheduled_at + RAID_CLEANUP_SECONDS:
+        if current_time >= scheduled_at + RAID_CLEANUP_SECONDS:
             try:
                 channel = await fetch_raid_channel(raid, raise_not_found=True)
             except discord.NotFound:
@@ -3345,7 +3353,7 @@ async def process_due_raid(signup_message_id: int):
             else:
                 if channel is None or not await delete_raid_messages(channel, raid):
                     logger.warning("Could not delete all posts for expired raid %s; cleanup will retry", signup_message_id)
-                    await defer_raid_cleanup(raid, now)
+                    await defer_raid_cleanup(raid, current_time)
                     return
             await mark_raid_cleanup_pending(raid)
             guild = getattr(channel, "guild", None)
@@ -3357,10 +3365,10 @@ async def process_due_raid(signup_message_id: int):
             if deleted:
                 logger.info("Deleted expired raid %s", signup_message_id)
             else:
-                await defer_raid_cleanup(raid, now)
+                await defer_raid_cleanup(raid, current_time)
             return
 
-        if now >= scheduled_at:
+        if current_time >= scheduled_at:
             if raid.get("start_reminder_message_ids"):
                 channel = await fetch_raid_channel(raid)
                 await delete_start_reminders(channel, raid)
@@ -3368,12 +3376,12 @@ async def process_due_raid(signup_message_id: int):
 
         reminder_offset = raid.get("reminder_offset")
         if reminder_offset is None:
-            reminder_offset = choose_reminder_offset(scheduled_at, now=now)
+            reminder_offset = choose_reminder_offset(scheduled_at, now=current_time)
         if raid.get("reminder_offset") != reminder_offset:
             raid["reminder_offset"] = reminder_offset
             await save_reminder_state(raid)
 
-        if not reminder_work_due(raid, now):
+        if not reminder_work_due(raid, current_time):
             return
 
         channel = await fetch_raid_channel(raid)
@@ -3382,14 +3390,14 @@ async def process_due_raid(signup_message_id: int):
             return
 
         # Lock contention and Discord requests can cross a reminder deadline.
-        now = int(datetime.now(timezone.utc).timestamp())
-        if now >= scheduled_at:
+        current_time = now()
+        if current_time >= scheduled_at:
             logger.warning(MISSED_REMINDER_WARNING, signup_message_id)
             return
 
         five_minute_due = (
             not raid["reminders_sent"].get("five_minute")
-            and now >= scheduled_at - FIVE_MINUTE_REMINDER_SECONDS
+            and current_time >= scheduled_at - FIVE_MINUTE_REMINDER_SECONDS
         )
         if five_minute_due:
             if raid.get("start_reminder_message_ids") and not await delete_start_reminders(channel, raid):
@@ -3408,17 +3416,17 @@ async def process_due_raid(signup_message_id: int):
             except aiosqlite.Error:
                 await delete_created_messages(created_messages, "start reminder save failure")
                 raise
-            if int(datetime.now(timezone.utc).timestamp()) >= scheduled_at:
+            if now() >= scheduled_at:
                 await delete_start_reminders(channel, raid)
             return
 
-        if now >= scheduled_at - FIVE_MINUTE_REMINDER_SECONDS:
+        if current_time >= scheduled_at - FIVE_MINUTE_REMINDER_SECONDS:
             return
 
         if not reminder_offset or raid["reminders_sent"].get("automatic"):
             return
 
-        if now < scheduled_at - reminder_offset:
+        if current_time < scheduled_at - reminder_offset:
             return
 
         try:
@@ -3434,7 +3442,7 @@ async def role_recovery_loop():
     await bot.wait_until_ready()
     while not bot.is_closed():
         try:
-            for warning in await retry_pending_role_updates(due_at=int(datetime.now(timezone.utc).timestamp())):
+            for warning in await retry_pending_role_updates(due_at=now()):
                 logger.warning("Role recovery: %s", warning)
         except Exception:
             logger.exception("Role recovery check failed")
@@ -3448,7 +3456,7 @@ async def reminder_loop():
         try:
             next_start = await send_due_reminders()
             if next_start is not None:
-                delay = max(0.05, min(60, next_start - datetime.now(timezone.utc).timestamp()))
+                delay = max(0.05, min(60, next_start - utc_timestamp()))
         except Exception:
             logger.exception("Reminder check failed")
         await asyncio.sleep(delay)
