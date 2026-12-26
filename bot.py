@@ -3,6 +3,7 @@ import asyncio
 import json
 import logging
 import os
+from collections.abc import Iterable
 from datetime import datetime, time as datetime_time, timedelta, timezone
 from pathlib import Path
 from weakref import WeakValueDictionary
@@ -314,34 +315,29 @@ def normalize_standby_roles(roles) -> list[str]:
     return [role for role in STANDBY_CHOICES if role in roles or (role in ("Melee DPS", "Range DPS") and "DPS" in roles)]
 
 
-def standby_category_for_role(role_key: str) -> str | None:
-    if role_key in ("MT", "OT"):
-        return "Tank"
-    if role_key in ("H1", "H2"):
-        return "Healer"
-    if role_key in ("M1", "M2"):
-        return "Melee DPS"
-    if role_key in ("R1", "R2"):
-        return "Range DPS"
-    return None
+def is_valid_user_id(user_id) -> bool:
+    return type(user_id) is int and 0 < user_id < 2**64
 
 
-def matching_standby_players(raid: dict) -> list[dict]:
-    if raid.get("locked") or raid.get("cleanup_pending") or raid.get("finished_at") is not None:
+def is_recruiting(raid: dict) -> bool:
+    return (
+        any(role_key not in raid["signups"] for role_key in ROLE_LABELS)
+        and not raid.get("locked")
+        and not raid.get("cleanup_pending")
+        and raid.get("finished_at") is None
+    )
+
+
+def standby_to_ping(raid: dict) -> list[dict]:
+    if not is_recruiting(raid):
         return []
-    open_categories = {standby_category_for_role(role_key) for role_key in ROLE_LABELS if role_key not in raid["signups"]}
-    matched = []
-    seen = set()
+    signed_ids = {player.get("user_id") for player in raid["signups"].values()}
+    players = {}
     for entry in raid["standby"].values():
         user_id = entry.get("user_id")
-        if type(user_id) is not int or not 0 < user_id < 2**64:
-            continue
-        if user_id in seen or user_is_signed_up(raid, user_id):
-            continue
-        if open_categories.intersection(normalize_standby_roles(entry.get("roles"))):
-            matched.append(entry)
-            seen.add(user_id)
-    return matched
+        if is_valid_user_id(user_id) and user_id not in signed_ids:
+            players.setdefault(user_id, entry)
+    return list(players.values())
 
 
 def mount_needed_count(raid: dict) -> int:
@@ -436,17 +432,12 @@ def get_raid_lock(signup_message_id: int) -> asyncio.Lock:
     return lock
 
 
-def allowed_mentions_for_raid(raid: dict) -> discord.AllowedMentions:
-    users = []
-    for player in raid["signups"].values():
-        user_id = player.get("user_id")
-        if user_id:
-            users.append(discord.Object(id=int(user_id)))
-
+def mentions_for(players: Iterable[dict]) -> discord.AllowedMentions:
+    user_ids = dict.fromkeys(player.get("user_id") for player in players)
     return discord.AllowedMentions(
         everyone=False,
         roles=False,
-        users=users,
+        users=[discord.Object(id=user_id) for user_id in user_ids if is_valid_user_id(user_id)],
         replied_user=False,
     )
 
@@ -782,46 +773,47 @@ async def queue_raid_role_cleanup(guild, raid: dict) -> list[str]:
     return await remove_all_raid_roles(guild, raid)
 
 
-def allowed_mentions_for_start(raid: dict, *, standby_players: list[dict] | None = None,
-                               include_signed_players: bool = True) -> discord.AllowedMentions:
-    standby_players = matching_standby_players(raid) if standby_players is None else standby_players
-    signed = list(raid["signups"].values()) if include_signed_players else []
-    user_ids = dict.fromkeys(player.get("user_id") for player in [*signed, *standby_players])
-    return discord.AllowedMentions(
-        everyone=False, roles=False, replied_user=False,
-        users=[discord.Object(id=user_id) for user_id in user_ids if user_id],
-    )
+def reminder_text(raid: dict, kind: str, now: int, *, standby_players: list[dict],
+                  include_signed_players: bool) -> str:
+    title = raid_title(raid)
+    if kind == "start":
+        minutes = max(1, (raid["scheduled_at"] - now + 59) // 60)
+        lines = [f"**{title} starts in {minutes} {'minute' if minutes == 1 else 'minutes'}!**"]
+    elif kind == "early":
+        lines = [f"Reminder: **{title}** starts <t:{raid['scheduled_at']}:R>.", schedule_text(raid, countdown=False)]
+    elif kind == "manual":
+        lines = [f"Raid reminder for **{title}**.", schedule_text(raid)]
+    else:
+        raise ValueError(f"Unknown reminder kind: {kind}")
 
-
-def five_minute_reminder_text(raid: dict, now: int | None = None, *, standby_players: list[dict] | None = None,
-                              include_signed_players: bool = True) -> str:
-    now = int(datetime.now(timezone.utc).timestamp()) if now is None else now
-    minutes = max(1, (raid["scheduled_at"] - now + 59) // 60)
-    unit = "minute" if minutes == 1 else "minutes"
-    lines = [f"**{raid_title(raid)} starts in {minutes} {unit}!**"]
-    missing = missing_role_labels(raid["signups"])
-    recruiting = bool(missing) and not raid["locked"] and raid.get("finished_at") is None
+    if include_signed_players:
+        if kind != "start":
+            lines.append(f"Ping: {signed_player_mentions(raid['signups'])}")
+        elif raid["signups"]:
+            lines.append(signed_player_mentions(raid["signups"]))
+    recruiting = is_recruiting(raid)
     if recruiting:
-        lines.extend(("There are still slots open to join!", f"Open: {', '.join(missing)}"))
-    if raid["signups"] and include_signed_players:
-        lines.append(signed_player_mentions(raid["signups"]))
-    standby_players = matching_standby_players(raid) if standby_players is None else standby_players
-    if recruiting and standby_players:
+        lines.extend(("There are still slots open to join!", f"Open: {', '.join(missing_role_labels(raid['signups']))}"))
+    if standby_players:
         lines.append(" ".join(f"<@{player['user_id']}>" for player in standby_players) + " — snag a role!")
     if recruiting and raid.get("guild_id") and raid.get("channel_id"):
         lines.append(f"Choose a role and job: https://discord.com/channels/{raid['guild_id']}/{raid['channel_id']}/{raid['signup_message_id']}")
     return "\n".join(lines)
 
 
-def start_reminder_batches(raid: dict, now: int) -> list[list[dict]]:
+def reminder_batches(raid: dict, kind: str, now: int) -> list[list[dict]]:
+    signed = list(raid["signups"].values())
     batches = []
     current = []
-    for player in matching_standby_players(raid):
+    for player in standby_to_ping(raid):
         candidate = [*current, player]
-        if current and (len(candidate) > 90 or len(five_minute_reminder_text(raid, now, standby_players=candidate)) > 1900):
+        if current and (
+            len(mentions_for([*signed, *candidate]).users) > 90
+            or len(reminder_text(raid, kind, now, standby_players=candidate, include_signed_players=True)) > 1900
+        ):
             batches.append(current)
-            current = []
-        current.append(player)
+            candidate = [player]
+        current = candidate
     return [*batches, current]
 
 
@@ -1366,12 +1358,13 @@ def parse_raid_datetime(date_text: str, time_text: str, timezone_name: str) -> i
     return int(scheduled_datetime.timestamp())
 
 
-def schedule_text(raid: dict) -> str:
+def schedule_text(raid: dict, *, countdown: bool = True) -> str:
     meeting_text = f"\n**Meeting Server:** {raid['meeting_server']}" if raid.get("meeting_server") else ""
     if raid.get("scheduled_at"):
         if raid.get("finished_at") is not None:
             return f"**When:** <t:{raid['scheduled_at']}:F>\n**Finished:** <t:{raid['finished_at']}:F>{meeting_text}"
-        return f"**When:** <t:{raid['scheduled_at']}:F>\n**Countdown:** <t:{raid['scheduled_at']}:R>{meeting_text}"
+        countdown_text = f"\n**Countdown:** <t:{raid['scheduled_at']}:R>" if countdown else ""
+        return f"**When:** <t:{raid['scheduled_at']}:F>{countdown_text}{meeting_text}"
 
     return f"**Date:** {raid['date']}\n**Gather Time:** {raid['time']}{meeting_text}"
 
@@ -1670,12 +1663,17 @@ async def delete_raid_messages(channel, raid: dict):
     return deleted
 
 
-async def delete_created_messages(messages: list[discord.Message], reason: str) -> None:
+async def delete_created_messages(messages: list[discord.Message], reason: str) -> list[int]:
+    leftover_ids = []
     for message in reversed(messages):
         try:
             await message.delete()
+        except discord.NotFound:
+            pass
         except discord.HTTPException:
             logger.exception("Could not roll back message %s after %s", message.id, reason)
+            leftover_ids.insert(0, message.id)
+    return leftover_ids
 
 
 async def delete_start_reminders(channel, raid: dict) -> bool:
@@ -2715,13 +2713,15 @@ async def remindraid(interaction: discord.Interaction, signup_message_id: str | 
         if not raid or raid.get("finished_at") is not None or raid.get("cleanup_pending"):
             await interaction.followup.send("Completed or deleted raids cannot send reminders.", ephemeral=True)
             return
-        ping_text = signed_player_mentions(raid["signups"])
-        await interaction.channel.send(
-            f"Raid reminder for **{raid_title(raid)}**.\n"
-            f"{schedule_text(raid)}\n"
-            f"Ping: {ping_text}",
-            allowed_mentions=allowed_mentions_for_raid(raid),
-        )
+        try:
+            await send_reminder(interaction.channel, raid, "manual")
+        except ReminderDeliveryError:
+            await interaction.followup.send(
+                "I could not post the whole reminder, so I removed what was sent. "
+                "Check my channel permissions and try again.",
+                ephemeral=True,
+            )
+            return
     await interaction.followup.send("Reminder sent.", ephemeral=True)
 
 
@@ -3051,7 +3051,7 @@ async def help_command(interaction: discord.Interaction):
             "Click `Standby`, toggle every role type you can cover, then press `Confirm Standby`. "
             "Changes are saved only on confirmation; closing the picker keeps your saved roles. "
             "Clear selections edits only the draft. No job choice is needed for standby. "
-            "Five minutes before start, matching standby players are pinged to choose an open role and job on the roster."
+            "Reminders ping everyone on standby while a slot is open."
         ),
         inline=False,
     )
@@ -3092,7 +3092,8 @@ async def help_command(interaction: discord.Interaction):
     embed.add_field(
         name="/remindraid",
         value=(
-            "Sends a manual reminder message that pings this roster's signed players. "
+            "Sends a manual reminder message that pings this roster's signed players, "
+            "plus standby players while a slot is open. "
             "Requires Manage Messages."
         ),
         inline=False,
@@ -3111,8 +3112,8 @@ async def help_command(interaction: discord.Interaction):
         value=(
             "The bot sends one automatic reminder only. It chooses the longest available reminder window: "
             "24 hours, otherwise 12 hours, otherwise 8 hours, otherwise 6 hours before raid time. "
-            "Early reminders ping signed players. The five-minute reminder also pings matching standby players "
-            "when there are open slots; a full roster does not ping standby. This message deletes when the raid starts. "
+            "Early reminders and the five-minute reminder ping signed players, plus standby players while a slot is open "
+            "and the roster is unlocked. The five-minute reminder deletes when the raid starts. "
             "The roster and tracked posts auto-delete two hours after start. "
             "Failed role updates are saved and retried automatically, waiting longer after repeated failures. "
             "`/repairraid` retries immediately. The bot must be running."
@@ -3211,7 +3212,7 @@ async def start_ready_check(interaction: discord.Interaction, raid: dict) -> lis
         await interaction.channel.send(
             f"Ready check for **{raid_title(raid)}**. {signed_player_mentions(raid['signups'])}\n"
             f"Use **Ready Check** on the [roster]({roster_url}) to choose Ready, Running late, or Cannot attend.",
-            allowed_mentions=allowed_mentions_for_raid(raid),
+            allowed_mentions=mentions_for(raid["signups"].values()),
         )
     except discord.HTTPException:
         logger.exception("Could not post ready check for %s", raid["signup_message_id"])
@@ -3304,7 +3305,7 @@ async def editraid(
                 await interaction.channel.send(
                     f"Schedule updated for **{raid_title(raid)}**: <t:{raid['scheduled_at']}:F> "
                     f"(<t:{raid['scheduled_at']}:R>).\n{signed_player_mentions(raid['signups'])}",
-                    allowed_mentions=allowed_mentions_for_raid(raid),
+                    allowed_mentions=mentions_for(raid["signups"].values()),
                 )
             except discord.HTTPException:
                 logger.exception("Could not announce schedule change for %s", raid["signup_message_id"])
@@ -3349,6 +3350,33 @@ async def readycheck(interaction: discord.Interaction, signup_message_id: str | 
 # --- Reminders and cleanup ---
 
 MISSED_REMINDER_WARNING = "Skipped a due reminder for %s because the raid started before it could be sent"
+
+
+class ReminderDeliveryError(Exception):
+    def __init__(self, leftover_ids: list[int]):
+        super().__init__("The reminder could not be delivered")
+        self.leftover_ids = leftover_ids
+
+
+async def send_reminder(channel, raid: dict, kind: str, *, deadline: int | None = None) -> list[discord.Message]:
+    signed = list(raid["signups"].values())
+    batches = reminder_batches(raid, kind, int(datetime.now(timezone.utc).timestamp()))
+    sent = []
+    for index, standby_players in enumerate(batches):
+        now = int(datetime.now(timezone.utc).timestamp())
+        if deadline is not None and now >= deadline:
+            logger.warning(MISSED_REMINDER_WARNING, raid["signup_message_id"])
+            raise ReminderDeliveryError(await delete_created_messages(sent, f"missed {kind} reminder"))
+        first = index == 0
+        try:
+            sent.append(await channel.send(
+                reminder_text(raid, kind, now, standby_players=standby_players, include_signed_players=first),
+                allowed_mentions=mentions_for([*signed, *standby_players] if first else standby_players),
+            ))
+        except discord.HTTPException as error:
+            logger.exception("Could not send %s reminder for %s", kind, raid["signup_message_id"])
+            raise ReminderDeliveryError(await delete_created_messages(sent, f"failed {kind} reminder")) from error
+    return sent
 
 
 def reminder_work_due(raid: dict, now: int) -> bool:
@@ -3473,50 +3501,22 @@ async def process_due_raid(signup_message_id: int):
         if five_minute_due:
             if raid.get("start_reminder_message_ids") and not await delete_start_reminders(channel, raid):
                 return
-            created_messages = []
-            send_failed = False
             try:
-                for index, standby_players in enumerate(start_reminder_batches(raid, now)):
-                    send_now = int(datetime.now(timezone.utc).timestamp())
-                    if send_now >= scheduled_at:
-                        logger.warning(MISSED_REMINDER_WARNING, signup_message_id)
-                        send_failed = True
-                        break
-                    created_messages.append(await channel.send(
-                        five_minute_reminder_text(
-                            raid, send_now, standby_players=standby_players, include_signed_players=index == 0,
-                        ),
-                        allowed_mentions=allowed_mentions_for_start(
-                            raid, standby_players=standby_players, include_signed_players=index == 0,
-                        ),
-                    ))
-            except discord.HTTPException:
-                logger.exception("Could not send five-minute reminder for %s", signup_message_id)
-                send_failed = True
-            if send_failed:
-                remaining = []
-                for message in created_messages:
-                    try:
-                        await message.delete()
-                    except discord.NotFound:
-                        pass
-                    except discord.HTTPException:
-                        logger.exception("Could not roll back partial start reminder %s", message.id)
-                        remaining.append(message.id)
-                raid["start_reminder_message_ids"] = remaining
+                created_messages = await send_reminder(channel, raid, "start", deadline=scheduled_at)
+            except ReminderDeliveryError as error:
+                raid["start_reminder_message_ids"] = error.leftover_ids
                 raid["reminders_sent"]["five_minute"] = False
                 await save_reminder_state(raid)
                 return
-            if created_messages:
-                raid.setdefault("start_reminder_message_ids", []).extend(message.id for message in created_messages)
-                raid["reminders_sent"]["five_minute"] = True
-                try:
-                    await save_reminder_state(raid)
-                except aiosqlite.Error:
-                    await delete_created_messages(created_messages, "start reminder save failure")
-                    raise
-                if int(datetime.now(timezone.utc).timestamp()) >= scheduled_at:
-                    await delete_start_reminders(channel, raid)
+            raid.setdefault("start_reminder_message_ids", []).extend(message.id for message in created_messages)
+            raid["reminders_sent"]["five_minute"] = True
+            try:
+                await save_reminder_state(raid)
+            except aiosqlite.Error:
+                await delete_created_messages(created_messages, "start reminder save failure")
+                raise
+            if int(datetime.now(timezone.utc).timestamp()) >= scheduled_at:
+                await delete_start_reminders(channel, raid)
             return
 
         if now >= scheduled_at - FIVE_MINUTE_REMINDER_SECONDS:
@@ -3529,15 +3529,8 @@ async def process_due_raid(signup_message_id: int):
             return
 
         try:
-            ping_text = signed_player_mentions(raid["signups"])
-            await channel.send(
-                f"Reminder: **{raid_title(raid)}** starts <t:{scheduled_at}:R>.\n"
-                f"{schedule_text(raid)}\n"
-                f"Ping: {ping_text}",
-                allowed_mentions=allowed_mentions_for_raid(raid),
-            )
-        except discord.HTTPException:
-            logger.exception("Could not send automatic reminder for %s", signup_message_id)
+            await send_reminder(channel, raid, "early")
+        except ReminderDeliveryError:
             return
 
         raid["reminders_sent"]["automatic"] = True

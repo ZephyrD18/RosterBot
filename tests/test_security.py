@@ -86,11 +86,13 @@ class RoleSecurityTests(unittest.IsolatedAsyncioTestCase):
     def test_start_reminders_exclude_unqualified_standby_and_role_mentions(self):
         self.role.mentionable = True
         self.raid["standby"] = {"43": {"user_id": 43, "mention": "<@43>"}}
-        reminder = bot.five_minute_reminder_text(self.raid | {"scheduled_at": 123})
+        reminder = bot.reminder_text(
+            self.raid | {"scheduled_at": 123}, "start", 0, standby_players=[], include_signed_players=True,
+        )
         self.assertIn("<@42>", reminder)
         self.assertNotIn("<@43>", reminder)
         self.assertNotIn(self.role.mention, reminder)
-        allowed = bot.allowed_mentions_for_raid(self.raid)
+        allowed = bot.mentions_for(self.raid["signups"].values())
         self.assertFalse(allowed.everyone)
         self.assertFalse(allowed.roles)
         self.assertEqual([user.id for user in allowed.users], [42])

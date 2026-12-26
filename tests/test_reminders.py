@@ -22,6 +22,9 @@ def player(user_id, roles=None):
     return result
 
 
+KINDS = ("early", "start", "manual")
+
+
 class ReminderMessage:
     def __init__(self, message_id, *, error=None):
         self.id = message_id
@@ -85,46 +88,74 @@ class StartReminderTests(unittest.IsolatedAsyncioTestCase):
             clock.now.return_value = datetime.fromtimestamp(at, timezone.utc)
             await bot.process_due_raid(123)
 
-    def test_full_roster_suppresses_standby_recruitment_pings(self):
-        raid = self.raid()
-        self.fill_except(raid, set())
-        raid["standby"] = {"42": player(42, ["Tank", "Melee DPS"])}
-        text = bot.five_minute_reminder_text(raid, now=self.now)
-        self.assertNotIn("<@42>", text)
-        self.assertNotIn(":R>", text)
-        allowed = bot.allowed_mentions_for_start(raid)
-        self.assertNotIn(42, [user.id for user in allowed.users])
-        self.assertFalse(allowed.everyone)
-        self.assertFalse(allowed.roles)
-
-    def test_open_tank_slot_pings_matching_multiselect_player_only_once(self):
+    def test_open_slot_pings_every_standby_player_once_whatever_their_roles(self):
         raid = self.raid()
         self.fill_except(raid, {"MT"})
-        raid["standby"] = {
-            "42": player(42, ["Tank", "Melee DPS"]),
-            "43": player(43, ["Healer"]),
-            "44": player(44, ["Range DPS"]),
-            "102": player(102, ["Tank"]),
-        }
-        text = bot.five_minute_reminder_text(raid, now=self.now)
-        self.assertEqual(text.count("<@42>"), 1)
-        self.assertNotIn("<@43>", text)
-        self.assertNotIn("<@44>", text)
-        allowed_ids = [user.id for user in bot.allowed_mentions_for_start(raid).users]
-        self.assertEqual(allowed_ids.count(42), 1)
-        self.assertNotIn(43, allowed_ids)
-        self.assertNotIn(44, allowed_ids)
+        raid["standby"] = {"42": player(42, ["Tank", "Melee DPS"]), "43": player(43, ["Healer"]),
+                           "44": player(44, ["Range DPS"]), "102": player(102, ["Tank"])}  # 102 is signed (OT)
+        standby = bot.standby_to_ping(raid)
+        self.assertEqual([p["user_id"] for p in standby], [42, 43, 44])
+        for kind in KINDS:
+            with self.subTest(kind=kind):
+                text = bot.reminder_text(raid, kind, self.now, standby_players=standby, include_signed_players=True)
+                for user_id in (42, 43, 44, 102):
+                    self.assertEqual(text.count(f"<@{user_id}>"), 1)
+                self.assertIn("Open: Main Tank", text)
+        ids = [u.id for u in bot.mentions_for([*raid["signups"].values(), *standby]).users]
+        self.assertEqual(len(ids), len(set(ids)))
+        self.assertTrue({42, 43, 44, 102} <= set(ids))
 
-    def test_both_ranged_vacancies_match_range_dps_without_duplicate_pings(self):
-        raid = self.raid()
-        self.fill_except(raid, {"R1", "R2"})
-        raid["standby"] = {
-            "42": player(42, ["Range DPS"]),
-            "43": player(43, ["Melee DPS"]),
-        }
-        text = bot.five_minute_reminder_text(raid, now=self.now)
-        self.assertEqual(text.count("<@42>"), 1)
-        self.assertNotIn("<@43>", text)
+    def test_full_or_locked_roster_pings_only_signed_players(self):
+        for state in ("full", "locked"):
+            raid = self.raid()
+            self.fill_except(raid, set() if state == "full" else {"MT"})
+            raid["locked"] = state == "locked"
+            raid["standby"] = {"42": player(42, ["Tank"])}
+            self.assertEqual(bot.standby_to_ping(raid), [])
+            for kind in KINDS:
+                with self.subTest(state=state, kind=kind):
+                    text = bot.reminder_text(raid, kind, self.now, standby_players=[], include_signed_players=True)
+                    self.assertNotIn("<@42>", text)
+                    self.assertNotIn("Choose a role and job", text)
+
+    async def test_early_reminder_pings_standby_and_shows_countdown_once(self):
+        raid = self.raid(scheduled_at=self.now + 86400)
+        self.fill_except(raid, {"R2"})
+        raid["standby"] = {"42": player(42, ["Tank"])}
+        await bot.insert_raid(raid)
+        await self.process(self.now)
+        [(content, kwargs, _)] = self.channel.sent
+        self.assertEqual(content.count("<@42>"), 1)
+        self.assertIn("Open: Ranged 2", content)
+        self.assertIn("https://discord.com/channels/1/789/123", content)
+        self.assertEqual(content.count(":R>"), 1)
+        self.assertIn(42, [u.id for u in kwargs["allowed_mentions"].users])
+        self.assertTrue((await bot.fetch_signup(123))["reminders_sent"]["automatic"])
+
+    async def test_early_reminder_for_empty_roster_lists_open_slots(self):
+        await bot.insert_raid(self.raid(scheduled_at=self.now + 86400))
+        await self.process(self.now)
+        [(content, _, _)] = self.channel.sent
+        self.assertIn("Ping: No one is signed up yet.", content)
+        self.assertIn("Open: Main Tank, Off Tank", content)
+
+    async def test_early_reminder_send_failure_is_retried_without_marking_sent(self):
+        raid = self.raid(scheduled_at=self.now + 86400)
+        self.fill_except(raid, {"MT"})
+        raid["standby"] = {"42": player(42, ["Tank"])}
+        await bot.insert_raid(raid)
+        denied = bot.discord.Forbidden(SimpleNamespace(status=403, reason="Forbidden"), "Denied")
+        with (
+            patch.object(self.channel, "send", new=AsyncMock(side_effect=denied)),
+            self.assertLogs("rosterbot", level="ERROR"),
+        ):
+            await self.process(self.now)
+        self.assertFalse((await bot.fetch_signup(123))["reminders_sent"].get("automatic"))
+
+        await self.process(self.now)
+        [(content, _, _)] = self.channel.sent
+        self.assertEqual(content.count("<@42>"), 1)
+        self.assertTrue((await bot.fetch_signup(123))["reminders_sent"]["automatic"])
 
     async def test_five_minute_send_saves_message_ids_for_start_cleanup(self):
         raid = self.raid()
@@ -254,8 +285,8 @@ class StartReminderTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(self.channel.messages[123].deleted)
         self.assertIsNone(await bot.fetch_signup(123))
 
-    async def test_large_matching_standby_list_is_split_without_dropped_pings(self):
-        raid = self.raid()
+    async def send_large_standby_list(self, scheduled_at):
+        raid = self.raid(scheduled_at=scheduled_at)
         self.fill_except(raid, {"MT"})
         ids = list(range(10000, 10125))
         raid["standby"] = {str(user_id): player(user_id, ["Tank"]) for user_id in ids}
@@ -272,8 +303,16 @@ class StartReminderTests(unittest.IsolatedAsyncioTestCase):
             self.assertLessEqual(len(kwargs["allowed_mentions"].users), 100)
             self.assertFalse(kwargs["allowed_mentions"].everyone)
             self.assertFalse(kwargs["allowed_mentions"].roles)
-        saved = await bot.fetch_signup(123)
+        return await bot.fetch_signup(123)
+
+    async def test_large_standby_list_is_split_without_dropped_pings(self):
+        saved = await self.send_large_standby_list(self.now + 300)
         self.assertEqual(saved["start_reminder_message_ids"], [message.id for _, _, message in self.channel.sent])
+
+    async def test_large_standby_list_splits_early_reminder_without_dropped_pings(self):
+        saved = await self.send_large_standby_list(self.now + 86400)
+        self.assertEqual(saved["start_reminder_message_ids"], [])
+        self.assertTrue(saved["reminders_sent"]["automatic"])
 
     async def test_partial_batch_failure_rolls_back_posts_and_retries_all_matching_players(self):
         raid = self.raid()

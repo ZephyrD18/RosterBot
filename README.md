@@ -67,9 +67,9 @@ Standby offers four choices: **Tank**, **Healer**, **Melee DPS**, and **Range DP
 **Confirm Standby**. Clear the selections and confirm to leave standby. Standby does not require choosing one job or answering
 the mount question; those choices appear after claiming a main slot. Existing broad **DPS** selections migrate to both DPS categories.
 Selected buttons are highlighted; **Clear selections** only changes the draft until confirmed.
-Five minutes before start, standby players are pinged only if they can fill a currently open slot. They click the normal roster
-role button, then choose a job. Range DPS matches either ranged slot; Melee DPS matches either melee slot.
-There are no Accept/Decline offers or reserved slots. A full roster sends a simple start reminder and does not ping standby.
+While a slot is open and the roster is unlocked, every reminder pings everyone on standby, whatever roles they selected.
+They click the normal roster role button, then choose a job. There are no Accept/Decline offers or reserved slots.
+A full or locked roster pings only signed players.
 The final reminder uses static wording and deletes at the raid start. Its message IDs are saved for cleanup after restart or
 Discord failures. Rescheduling removes an old final reminder before changing the time. Earlier automatic reminders remain visible.
 The **Mount Status** button reopens the mount question, including on locked rosters.
@@ -80,7 +80,7 @@ server and deletes that server's saved rosters and role updates after a week wit
 Pending cleanup is excluded from active rosters; retry immediately using either deletion command with its signup message ID.
 New rosters save their server ID so pending role cleanup can continue after the channel disappears.
 Existing rosters acquire that ID when their channel is cached at startup or subsequently resolved.
-Early reminders mention only signed players. The final reminder also includes matching standby players when a slot is open.
+Early, final, and `/remindraid` reminders mention signed players, plus standby players while a slot is open.
 Large groups split across bounded messages, with each player mentioned once per successful delivery.
 If a saved change cannot refresh the public posts, the bot reports it instead of claiming the display is current.
 Use `/repairraid` after correcting the bot's channel permissions or losing a roster post.

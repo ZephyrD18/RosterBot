@@ -199,6 +199,18 @@ class ManagementTests(unittest.IsolatedAsyncioTestCase):
         self.event.channel.send.assert_not_awaited()
         self.assertIn("cannot send reminders", self.event.followup.send.await_args.args[0])
 
+    async def test_remindraid_pings_standby_when_a_slot_is_open(self):
+        self.raid["signups"]["MT"] |= {"user_id": 41, "mention": "<@41>"}
+        self.raid["standby"] = {"42": {"user_id": 42, "mention": "<@42>", "roles": ["Healer"]}}
+        await bot.save_raid_state(self.raid)
+        await bot.remindraid.callback(self.event)
+        self.event.channel.send.assert_awaited_once()
+        content = self.event.channel.send.await_args.args[0]
+        self.assertIn("<@41>", content)
+        self.assertIn("<@42>", content)
+        self.assertIn(42, [user.id for user in self.event.channel.send.await_args.kwargs["allowed_mentions"].users])
+        self.assertEqual(self.event.followup.send.await_args.args[0], "Reminder sent.")
+
     def test_fixed_cleanup_has_no_finish_command_or_duration_setting(self):
         self.assertNotIn("finishraid", {command.name for command in bot.tree.get_commands()})
         for command in (bot.raidsetup, bot.raidpreset, bot.editraid):
