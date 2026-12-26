@@ -1955,13 +1955,11 @@ class JobChoiceView(ErrorHandledView):
                 return
             player["job"] = job
             await save_raid_state(raid)
-            refreshed = await update_raid_messages(interaction.channel, raid)
+            warnings = [] if await update_raid_messages(interaction.channel, raid) else [ROSTER_REFRESH_WARNING]
             self.stop()
         message = f"Job saved: **{job}**. Do you still need the mount?"
-        if not refreshed:
-            message += f"\n{ROSTER_REFRESH_WARNING}"
         await interaction.edit_original_response(
-            content=message, view=MountNeedView(self.signup_message_id, self.user_id),
+            content=with_warnings(message, warnings), view=MountNeedView(self.signup_message_id, self.user_id),
         )
 
 
@@ -2021,12 +2019,10 @@ class MountNeedView(ErrorHandledView):
                 return
 
             await save_raid_state(raid)
-            refreshed = await update_raid_messages(interaction.channel, raid)
+            warnings = [] if await update_raid_messages(interaction.channel, raid) else [ROSTER_REFRESH_WARNING]
         result = "Needs Mount" if needs_mount else "Doesn't Need Mount"
         message = f"Mount status saved: **{result}**."
-        if not refreshed:
-            message += f"\n{ROSTER_REFRESH_WARNING}"
-        await interaction.edit_original_response(content=message, view=None)
+        await interaction.edit_original_response(content=with_warnings(message, warnings), view=None)
 
 
 def standby_panel_text(raid: dict, roles: list[str]) -> str:
@@ -2166,16 +2162,14 @@ class StandbyRoleView(ErrorHandledView):
                 await save_raid_state(raid)
             elif remove_user_from_standby(raid["standby"], interaction.user.id):
                 await save_raid_state(raid)
-            refreshed = True
-            if entry or saved_entry:
-                refreshed = await update_raid_messages(interaction.channel, raid)
+            warnings = []
+            if (entry or saved_entry) and not await update_raid_messages(interaction.channel, raid):
+                warnings.append(ROSTER_REFRESH_WARNING)
             self.message = None
             self.stop()
 
         message = f"Standby roles confirmed: **{standby_role_text(entry['roles'])}**." if entry else "Standby cleared."
-        if not refreshed:
-            message += f"\n{ROSTER_REFRESH_WARNING}"
-        await interaction.edit_original_response(content=message, view=None)
+        await interaction.edit_original_response(content=with_warnings(message, warnings), view=None)
 
     async def clear_callback(self, interaction: discord.Interaction):
         if interaction.user.id != self.user_id:
@@ -2384,11 +2378,14 @@ class RaidSignupView(ErrorHandledView):
             }
             await save_raid_state(raid)
 
-            role_warning = None
+            warnings = []
             if isinstance(interaction.user, discord.Member):
                 role_warning = await add_raid_role(interaction.user, raid)
+                if role_warning:
+                    warnings.append(role_warning)
 
-            refreshed = await self.refresh_messages(interaction, raid)
+            if not await self.refresh_messages(interaction, raid):
+                warnings.append(ROSTER_REFRESH_WARNING)
 
             if previous_role_key:
                 previous_role_label = ROLE_LABELS.get(previous_role_key, previous_role_key)
@@ -2396,12 +2393,7 @@ class RaidSignupView(ErrorHandledView):
             else:
                 message = f"You signed up as **{role_label}**."
 
-            if role_warning:
-                message += f"\n{role_warning}"
-            if not refreshed:
-                message += f"\n{ROSTER_REFRESH_WARNING}"
-
-        await interaction.followup.send(message, ephemeral=True)
+        await interaction.followup.send(with_warnings(message, warnings), ephemeral=True)
         await interaction.followup.send(
             f"Which job will you play as **{role_label}**?",
             view=JobChoiceView(self.signup_message_id, interaction.user.id, role_key),
@@ -2455,7 +2447,6 @@ class RaidSignupView(ErrorHandledView):
 
             user_id = interaction.user.id
             removed_role_label = None
-            role_warning = None
 
             for role_key, player in list(raid["signups"].items()):
                 if player.get("user_id") == user_id:
@@ -2468,10 +2459,14 @@ class RaidSignupView(ErrorHandledView):
             if removed_role_label or removed_from_standby:
                 await save_raid_state(raid)
 
+                warnings = []
                 if removed_role_label and isinstance(interaction.user, discord.Member):
                     role_warning = await remove_raid_role(interaction.user, raid)
+                    if role_warning:
+                        warnings.append(role_warning)
 
-                refreshed = await self.refresh_messages(interaction, raid)
+                if not await self.refresh_messages(interaction, raid):
+                    warnings.append(ROSTER_REFRESH_WARNING)
 
                 if removed_role_label and removed_from_standby:
                     message = "You have resigned from the roster entirely."
@@ -2480,12 +2475,7 @@ class RaidSignupView(ErrorHandledView):
                 else:
                     message = "You have resigned from the standby list."
 
-                if role_warning:
-                    message += f"\n{role_warning}"
-                if not refreshed:
-                    message += f"\n{ROSTER_REFRESH_WARNING}"
-
-                await interaction.followup.send(message, ephemeral=True)
+                await interaction.followup.send(with_warnings(message, warnings), ephemeral=True)
                 return
 
         await interaction.followup.send("You're not registered for any role or standby.", ephemeral=True)
@@ -3066,11 +3056,9 @@ class ReadyCheckView(ErrorHandledView):
                 return
             player["ready_status"] = status
             await save_raid_state(raid)
-            refreshed = await update_raid_messages(interaction.channel, raid)
+            warnings = [] if await update_raid_messages(interaction.channel, raid) else [ROSTER_REFRESH_WARNING]
         message = f"Ready check saved: **{READY_STATUSES[status]}**."
-        if not refreshed:
-            message += f"\n{ROSTER_REFRESH_WARNING}"
-        await interaction.followup.send(message, ephemeral=True)
+        await interaction.followup.send(with_warnings(message, warnings), ephemeral=True)
 
 
 async def start_ready_check(interaction: discord.Interaction, raid: dict) -> list[str]:

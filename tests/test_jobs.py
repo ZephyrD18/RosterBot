@@ -91,7 +91,7 @@ class JobChoiceTests(unittest.IsolatedAsyncioTestCase):
         view = bot.RaidSignupView(self.raid)
         with (
             patch.object(bot, "update_raid_messages", new=AsyncMock(return_value=True)),
-            patch.object(bot, "add_raid_role", new=AsyncMock()),
+            patch.object(bot, "add_raid_role", new=AsyncMock(return_value=None)),
         ):
             await view.handle_role(self.event, "OT", "Off Tank")
         picker = self.event.followup.send.await_args.kwargs["view"]
