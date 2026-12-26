@@ -7,6 +7,7 @@ from collections.abc import Iterable
 from contextlib import asynccontextmanager
 from datetime import date, datetime, time as datetime_time, timedelta, timezone
 from pathlib import Path
+from typing import NamedTuple
 from weakref import WeakValueDictionary
 
 import aiosqlite
@@ -109,33 +110,38 @@ PRESET_CHOICES = [
 PACIFIC_STANDARD_OFFSET = -8
 PACIFIC_DAYLIGHT_OFFSET = -7
 
-ROLES = [
-    ("MT", "Main Tank", "🛡️", discord.ButtonStyle.primary, "Tank"),
-    ("OT", "Off Tank", "🛡️", discord.ButtonStyle.primary, "Tank"),
-    ("H1", "Healer 1", "✨", discord.ButtonStyle.success, "Healer"),
-    ("H2", "Healer 2", "✨", discord.ButtonStyle.success, "Healer"),
-    ("M1", "Melee 1", "⚔️", discord.ButtonStyle.danger, "DPS"),
-    ("M2", "Melee 2", "⚔️", discord.ButtonStyle.danger, "DPS"),
-    ("R1", "Ranged 1", "🏹", discord.ButtonStyle.danger, "DPS"),
-    ("R2", "Ranged 2", "🏹", discord.ButtonStyle.danger, "DPS"),
-]
+class RaidRole(NamedTuple):
+    key: str
+    label: str
+    emoji: str
+    style: discord.ButtonStyle
+    section: str
+    job_group: str
 
-ROLE_LABELS = {key: label for key, label, _, _, _ in ROLES}
+
+ROLES: tuple[RaidRole, ...] = (
+    RaidRole("MT", "Main Tank", "🛡️", discord.ButtonStyle.primary, "Tanks", "Tank"),
+    RaidRole("OT", "Off Tank", "🛡️", discord.ButtonStyle.primary, "Tanks", "Tank"),
+    RaidRole("H1", "Healer 1", "✨", discord.ButtonStyle.success, "Healers", "Healer"),
+    RaidRole("H2", "Healer 2", "✨", discord.ButtonStyle.success, "Healers", "Healer"),
+    RaidRole("M1", "Melee 1", "⚔️", discord.ButtonStyle.danger, "DPS", "Melee"),
+    RaidRole("M2", "Melee 2", "⚔️", discord.ButtonStyle.danger, "DPS", "Melee"),
+    RaidRole("R1", "Ranged 1", "🏹", discord.ButtonStyle.danger, "DPS", "Ranged"),
+    RaidRole("R2", "Ranged 2", "🏹", discord.ButtonStyle.danger, "DPS", "Ranged"),
+)
+
+ROLE_LABELS = {role.key: role.label for role in ROLES}
 JOB_GROUPS = {
     "Tank": ("Paladin", "Warrior", "Dark Knight", "Gunbreaker"),
     "Healer": ("White Mage", "Scholar", "Astrologian", "Sage"),
     "Melee": ("Monk", "Dragoon", "Ninja", "Samurai", "Reaper", "Viper"),
     "Ranged": ("Bard", "Machinist", "Dancer", "Black Mage", "Summoner", "Red Mage", "Pictomancer"),
 }
-ROLE_JOB_GROUPS = {
-    "MT": "Tank", "OT": "Tank", "H1": "Healer", "H2": "Healer",
-    "M1": "Melee", "M2": "Melee", "R1": "Ranged", "R2": "Ranged",
-}
 ALL_JOBS = frozenset(job for jobs in JOB_GROUPS.values() for job in jobs)
 
 
 def compatible_jobs(role_key: str) -> tuple[str, ...]:
-    return JOB_GROUPS.get(ROLE_JOB_GROUPS.get(role_key), ())
+    return next((JOB_GROUPS[role.job_group] for role in ROLES if role.key == role_key), ())
 
 
 REMINDER_WINDOWS = [
@@ -338,7 +344,7 @@ def mount_needed_count(raid: dict) -> int:
 
 
 def missing_role_labels(signups: dict) -> list[str]:
-    return [label for role_key, label, _, _, _ in ROLES if role_key not in signups]
+    return [role.label for role in ROLES if role.key not in signups]
 
 
 def fit_embed_lines(lines: list[str], empty_text: str) -> str:
@@ -1401,23 +1407,14 @@ def roster_embed(raid: dict) -> discord.Embed:
         color=0xC8A34D if not missing else 0x315DA8,
     )
 
-    tank_lines = []
-    healer_lines = []
-    dps_lines = []
-    for role_key, role_label, role_emoji, _, _ in ROLES:
-        player = raid["signups"].get(role_key)
-        line = f"{role_emoji} **{role_label}:** {roster_player_text(player)}"
+    section_lines = {}
+    for role in ROLES:
+        player = raid["signups"].get(role.key)
+        line = f"{role.emoji} **{role.label}:** {roster_player_text(player)}"
+        section_lines.setdefault(role.section, []).append(line)
 
-        if role_key in {"MT", "OT"}:
-            tank_lines.append(line)
-        elif role_key in {"H1", "H2"}:
-            healer_lines.append(line)
-        else:
-            dps_lines.append(line)
-
-    embed.add_field(name="Tanks", value=fit_embed_lines(tank_lines, "OPEN"), inline=False)
-    embed.add_field(name="Healers", value=fit_embed_lines(healer_lines, "OPEN"), inline=False)
-    embed.add_field(name="DPS", value=fit_embed_lines(dps_lines, "OPEN"), inline=False)
+    for section, lines in section_lines.items():
+        embed.add_field(name=section, value=fit_embed_lines(lines, "OPEN"), inline=False)
     standby_lines = [
         f"{player_text(entry)} · {standby_role_text(entry['roles'])}"
         for entry in raid["standby"].values()
@@ -1438,9 +1435,9 @@ def roster_embed(raid: dict) -> discord.Embed:
 
 def roster_export_text(raid: dict) -> str:
     lines = [f"{raid_title(raid)}", f"When: <t:{raid['scheduled_at']}:F>" if raid.get("scheduled_at") else ""]
-    for role_key, role_label, _, _, _ in ROLES:
-        player = raid["signups"].get(role_key)
-        lines.append(f"{role_label}: {roster_player_text(player)}")
+    for role in ROLES:
+        player = raid["signups"].get(role.key)
+        lines.append(f"{role.label}: {roster_player_text(player)}")
     missing = missing_role_labels(raid["signups"])
     lines.append(f"Missing: {', '.join(missing) if missing else 'None'}")
     if raid["standby"]:
@@ -2151,16 +2148,16 @@ class RaidSignupView(ErrorHandledView):
                 item.disabled = True
 
     def add_role_buttons(self, raid: dict):
-        for index, (role_key, role_label, role_emoji, style, _) in enumerate(ROLES):
+        for index, role in enumerate(ROLES):
             button = discord.ui.Button(
-                label=role_label,
-                emoji=role_emoji,
-                style=style,
-                custom_id=f"raid_signup:{self.signup_message_id}:role:{role_key}",
+                label=role.label,
+                emoji=role.emoji,
+                style=role.style,
+                custom_id=f"raid_signup:{self.signup_message_id}:role:{role.key}",
                 row=index // 2,
-                disabled=raid["locked"] or role_key in raid["signups"],
+                disabled=raid["locked"] or role.key in raid["signups"],
             )
-            button.callback = self.create_role_callback(role_key, role_label)
+            button.callback = self.create_role_callback(role.key, role.label)
             self.add_item(button)
 
     def add_standby_button(self, raid: dict):
