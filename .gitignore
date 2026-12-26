@@ -4,4 +4,20 @@ __pycache__/
 *.db
 *.db-shm
 *.db-wal
+
+# Local tooling
 .freebuff/
+.claude/
+.cursor/
+.codex/
+.gemini/
+.windsurf/
+.aider*
+.superpowers/
+CLAUDE.md
+CLAUDE.local.md
+AGENTS.md
+GEMINI.md
+.cursorrules
+.windsurfrules
+docs/superpowers/
