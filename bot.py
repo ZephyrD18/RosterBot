@@ -66,11 +66,10 @@ if os.getenv("LOG_LEVEL", "INFO").upper() not in logging.getLevelNamesMapping():
     logger.warning("Unknown LOG_LEVEL %r; using INFO", os.getenv("LOG_LEVEL"))
 
 DB_PATH = str(Path(os.getenv("ROSTERBOT_DB_PATH", "raids.db")).expanduser())
-raid_locks: WeakValueDictionary[int, asyncio.Lock] = WeakValueDictionary()
+locks: WeakValueDictionary[tuple, asyncio.Lock] = WeakValueDictionary()
 DEFAULT_RAID_ROLE_NAME = "FFXIVActiveRoster"
 DEFAULT_NOTIFY_ROLE_NAME = "FFXIV Raid"
 DEFAULT_TIMEZONE_NAME = "PT"
-role_locks: WeakValueDictionary[tuple[int, int], asyncio.Lock] = WeakValueDictionary()
 UNSAFE_RAID_ROLE_PERMISSIONS = discord.Permissions(
     administrator=True,
     kick_members=True,
@@ -423,12 +422,19 @@ def raid_role_for_guild(guild: discord.Guild | None, raid: dict):
     return find_role_by_name(guild, raid.get("raid_role_name") or DEFAULT_RAID_ROLE_NAME)
 
 
-def get_raid_lock(signup_message_id: int) -> asyncio.Lock:
-    lock = raid_locks.get(signup_message_id)
+def get_lock(key: tuple) -> asyncio.Lock:
+    lock = locks.get(key)
     if lock is None:
-        lock = asyncio.Lock()
-        raid_locks[signup_message_id] = lock
+        lock = locks[key] = asyncio.Lock()
     return lock
+
+
+def get_raid_lock(signup_message_id: int) -> asyncio.Lock:
+    return get_lock(("raid", signup_message_id))
+
+
+def get_role_lock(user_id: int, role_id: int) -> asyncio.Lock:
+    return get_lock(("role", user_id, role_id))
 
 
 def mentions_for(players: Iterable[dict]) -> discord.AllowedMentions:
@@ -490,14 +496,6 @@ async def remove_raid_role(member: discord.Member, raid: dict) -> str | None:
             return "Discord could not remove the raid role right now. Cleanup is saved and will retry automatically."
 
     return None
-
-
-def get_role_lock(user_id: int, role_id: int) -> asyncio.Lock:
-    key = (user_id, role_id)
-    lock = role_locks.get(key)
-    if lock is None:
-        lock = role_locks[key] = asyncio.Lock()
-    return lock
 
 
 def retry_delay(attempts: int) -> int:

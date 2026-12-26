@@ -474,7 +474,7 @@ class LifecycleTests(unittest.IsolatedAsyncioTestCase):
         await task
         del lock
         gc.collect()
-        self.assertNotIn(123, bot.raid_locks)
+        self.assertNotIn(("raid", 123), bot.locks)
 
 
 if __name__ == "__main__":

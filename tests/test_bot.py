@@ -184,11 +184,11 @@ class DatabaseTests(unittest.IsolatedAsyncioTestCase):
         self.original_db_path = bot.DB_PATH
         self.temp_directory = tempfile.TemporaryDirectory()
         bot.DB_PATH = str(Path(self.temp_directory.name) / "raids.db")
-        bot.raid_locks.clear()
+        bot.locks.clear()
         await bot.init_db()
 
     async def asyncTearDown(self):
-        bot.raid_locks.clear()
+        bot.locks.clear()
         bot.DB_PATH = self.original_db_path
         self.temp_directory.cleanup()
 
