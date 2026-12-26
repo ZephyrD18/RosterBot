@@ -87,10 +87,11 @@ Use `/repairraid` after correcting the bot's channel permissions or losing a ros
 
 ## bot-hosting.net
 
-The only source files needed to run the bot are `bot.py` and `requirements.txt`.
+The only source files needed to run the bot are `bot.py`, `requirements.txt`, and the `rosterbot` folder.
 
 1. Use the Python runtime; select Python 3.14 with the latest security patch if the panel offers it. Python 3.14.9 and 3.12 were tested locally; available hosting images were not inspected.
-2. Upload both files to the deployment root. Repository sync is an alternative, but also copies development files.
+2. Upload `bot.py`, `requirements.txt`, and the `rosterbot` folder to the deployment root, either with **Upload folder** or as a zip
+   with **Extract archive**. Repository sync is an alternative, but also copies development files.
 3. In Startup, set **Entry File (STARTUP_FILE)** to `bot.py`. The host installs `requirements.txt` at startup.
 4. In Environment, set `DISCORD_TOKEN` and mark it secret. Start or restart the deployment and check Console.
 
@@ -99,10 +100,25 @@ and [Python environment support](https://bot-hosting.net/python-hosting).
 
 The bot stores rosters in `raids.db` in the deployment root by default. Keep that file when updating;
 retain `ROSTERBOT_DB_PATH` if you already use a custom database location. Stop the bot before making a database backup.
-For GitHub updates, select **Merge** to preserve the existing database; **Replace all files** deletes existing server files.
+GitHub sync copies the repository branch into the deployment. Files that are not in the repository, such as `raids.db`, stay in place.
 See the [GitHub sync guide](https://bot-hosting.net/docs/guides/clone-a-github-repository).
 Remove obsolete startup overrides and let the Python runtime launch `bot.py`.
 Run one bot instance against the database; its interaction and role locks coordinate tasks within that process.
+
+## Project layout
+
+`bot.py` is the entry file. The rest of the code is in the `rosterbot` package; each module uses only the modules listed above it.
+
+- `config.py`: constants, the raid slot table, and job groups.
+- `scheduling.py`: the clock and Pacific-time date parsing.
+- `roster.py`: pure roster logic and message text.
+- `storage.py`: SQLite access and database upgrades.
+- `client.py`: the Discord client, command tree, and locks.
+- `roles.py`: raid-role assignment and the retry queue.
+- `views.py`: buttons and roster post refresh.
+- `posts.py`: creating, repairing, and deleting roster posts.
+- `reminders.py`: the reminder and cleanup loops.
+- `commands.py`: the 16 slash commands.
 
 ## Dependencies
 
