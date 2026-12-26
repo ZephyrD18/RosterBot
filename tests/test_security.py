@@ -4,7 +4,7 @@ from unittest.mock import AsyncMock, patch
 
 import discord
 
-import bot
+from rosterbot import config, posts, roles, roster, storage
 from test_bot import FUTURE_DATE
 
 
@@ -46,7 +46,7 @@ class RoleSecurityTests(unittest.IsolatedAsyncioTestCase):
         for permission in ("manage_messages", "manage_channels", "manage_roles", "manage_webhooks", "manage_threads", "mention_everyone"):
             with self.subTest(permission=permission):
                 self.channel_with_overwrite(**{permission: True, "view_channel": True})
-                warning = await bot.add_raid_role(self.member, self.raid)
+                warning = await roles.add_raid_role(self.member, self.raid)
                 self.assertIn("channel-specific", warning)
         self.member.add_roles.assert_not_awaited()
 
@@ -54,45 +54,45 @@ class RoleSecurityTests(unittest.IsolatedAsyncioTestCase):
         channel = self.channel_with_overwrite(view_channel=True)
         self.assertFalse(channel.permissions_for(self.guild.default_role).view_channel)
         self.assertTrue(channel.permissions_for(self.role).view_channel)
-        self.assertIsNone(await bot.add_raid_role(self.member, self.raid))
+        self.assertIsNone(await roles.add_raid_role(self.member, self.raid))
         self.member.add_roles.assert_awaited_once()
 
     async def test_privileged_role_is_not_removed_by_roster_cleanup(self):
         self.role._permissions = discord.Permissions(manage_roles=True).value
-        with patch.object(bot, "save_role_update", new=AsyncMock()):
-            warning = await bot.remove_raid_role(self.member, self.raid)
+        with patch.object(roles, "save_role_update", new=AsyncMock()):
+            warning = await roles.remove_raid_role(self.member, self.raid)
         self.assertIn("server manager", warning)
         self.member.remove_roles.assert_not_awaited()
 
     async def test_channel_moderation_role_is_not_removed_by_roster_cleanup(self):
         self.channel_with_overwrite(manage_messages=True)
-        with patch.object(bot, "save_role_update", new=AsyncMock()):
-            warning = await bot.remove_raid_role(self.member, self.raid)
+        with patch.object(roles, "save_role_update", new=AsyncMock()):
+            warning = await roles.remove_raid_role(self.member, self.raid)
         self.assertIn("channel-specific", warning)
         self.member.remove_roles.assert_not_awaited()
 
     async def test_missing_pinned_role_never_assigns_or_removes_same_named_role(self):
         self.raid["raid_role_id"] = 11
-        self.assertIsNone(bot.raid_role_for_guild(self.guild, self.raid))
-        self.assertIn("could not find", await bot.add_raid_role(self.member, self.raid))
-        self.assertIsNone(await bot.remove_raid_role(self.member, self.raid))
+        self.assertIsNone(roles.raid_role_for_guild(self.guild, self.raid))
+        self.assertIn("could not find", await roles.add_raid_role(self.member, self.raid))
+        self.assertIsNone(await roles.remove_raid_role(self.member, self.raid))
         self.member.add_roles.assert_not_awaited()
         self.member.remove_roles.assert_not_awaited()
 
     def test_legacy_roster_without_role_id_can_resolve_by_name(self):
         self.raid["raid_role_id"] = None
-        self.assertIs(bot.raid_role_for_guild(self.guild, self.raid), self.role)
+        self.assertIs(roles.raid_role_for_guild(self.guild, self.raid), self.role)
 
     def test_start_reminders_exclude_unqualified_standby_and_role_mentions(self):
         self.role.mentionable = True
         self.raid["standby"] = {"43": {"user_id": 43, "mention": "<@43>"}}
-        reminder = bot.reminder_text(
+        reminder = roster.reminder_text(
             self.raid | {"scheduled_at": 123}, "start", 0, standby_players=[], include_signed_players=True,
         )
         self.assertIn("<@42>", reminder)
         self.assertNotIn("<@43>", reminder)
         self.assertNotIn(self.role.mention, reminder)
-        allowed = bot.mentions_for(self.raid["signups"].values())
+        allowed = roster.mentions_for(self.raid["signups"].values())
         self.assertFalse(allowed.everyone)
         self.assertFalse(allowed.roles)
         self.assertEqual([user.id for user in allowed.users], [42])
@@ -101,7 +101,7 @@ class RoleSecurityTests(unittest.IsolatedAsyncioTestCase):
 class NotificationSecurityTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.guild = SimpleNamespace(id=1, roles=[])
-        self.role = make_role(self.guild, name=bot.DEFAULT_NOTIFY_ROLE_NAME)
+        self.role = make_role(self.guild, name=config.DEFAULT_NOTIFY_ROLE_NAME)
         self.guild.roles = [self.role]
         messages = [SimpleNamespace(id=message_id, jump_url="https://discord.test/signup", edit=AsyncMock())
                     for message_id in (123, 124, 125)]
@@ -113,9 +113,9 @@ class NotificationSecurityTests(unittest.IsolatedAsyncioTestCase):
         )
 
     async def create(self, *, default_role=False):
-        with patch.object(bot, "insert_raid", new=AsyncMock()) as insert, \
-             patch.object(bot, "save_raid_state", new=AsyncMock()):
-            await bot.create_raid(
+        with patch.object(storage, "insert_raid", new=AsyncMock()) as insert, \
+             patch.object(storage, "save_raid_state", new=AsyncMock()):
+            await posts.create_raid(
                 self.event, "Test raid", FUTURE_DATE, "8PM",
                 notify_role=None if default_role else self.role, send_announcement=True,
             )

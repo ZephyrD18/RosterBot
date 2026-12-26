@@ -6,17 +6,17 @@ from unittest.mock import AsyncMock, Mock, patch
 
 import aiosqlite
 
-import bot
+from rosterbot import client, commands, config, posts, roles, scheduling, storage, views
 from test_bot import DISTANT_DATE, FUTURE_DATE, sample_raid
 from test_interactions import interaction
 
 
 class ManagementTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
-        self.original_db_path = bot.DB_PATH
+        self.original_db_path = storage.DB_PATH
         self.directory = tempfile.TemporaryDirectory()
-        bot.DB_PATH = str(Path(self.directory.name) / "raids.db")
-        await bot.init_db()
+        storage.DB_PATH = str(Path(self.directory.name) / "raids.db")
+        await storage.init_db()
         self.raid = sample_raid() | {
             "scheduled_at": 2_000_000_000,
             "ready_check_started_at": 100,
@@ -27,31 +27,31 @@ class ManagementTests(unittest.IsolatedAsyncioTestCase):
                 },
             },
         }
-        await bot.insert_raid(self.raid)
+        await storage.insert_raid(self.raid)
         self.event, self.role = interaction()
         self.event.channel.guild = self.event.guild
         self.event.channel.send = AsyncMock()
 
     async def asyncTearDown(self):
-        bot.DB_PATH = self.original_db_path
+        storage.DB_PATH = self.original_db_path
         self.directory.cleanup()
 
     async def resolve_saved_raid(self, *_, **__):
         # Latest-roster lookup skips cleanup-pending rows, so hand the command the saved row directly.
-        return await bot.fetch_signup(123), None
+        return await storage.fetch_signup(123), None
 
     async def mark_cleanup_pending(self):
-        async with aiosqlite.connect(bot.DB_PATH) as db:
+        async with aiosqlite.connect(storage.DB_PATH) as db:
             await db.execute("UPDATE signups SET cleanup_pending = 1, locked = 1 WHERE signup_message_id = 123")
             await db.commit()
 
     async def test_reschedule_preserves_signup_job_and_mount_and_resets_readiness(self):
         self.raid["reminders_sent"] = {"automatic": True, "five_minute": True}
-        await bot.save_raid_state(self.raid)
-        with patch.object(bot, "update_raid_messages", new=AsyncMock(return_value=True)):
-            await bot.editraid.callback(self.event, date=FUTURE_DATE, time="8PM")
-        saved = await bot.fetch_signup(123)
-        self.assertEqual(saved["scheduled_at"], bot.parse_raid_datetime(FUTURE_DATE, "8PM"))
+        await storage.save_raid_state(self.raid)
+        with patch.object(views, "update_raid_messages", new=AsyncMock(return_value=True)):
+            await commands.editraid.callback(self.event, date=FUTURE_DATE, time="8PM")
+        saved = await storage.fetch_signup(123)
+        self.assertEqual(saved["scheduled_at"], scheduling.parse_raid_datetime(FUTURE_DATE, "8PM"))
         self.assertEqual(saved["signups"]["MT"]["job"], "Warrior")
         self.assertFalse(saved["signups"]["MT"]["needs_mount"])
         self.assertIsNone(saved["signups"]["MT"]["ready_status"])
@@ -62,46 +62,46 @@ class ManagementTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_text_edit_does_not_reset_reminders_or_ready_check(self):
         self.raid["reminders_sent"] = {"automatic": True}
-        await bot.save_raid_state(self.raid)
-        with patch.object(bot, "update_raid_messages", new=AsyncMock(return_value=False)):
-            await bot.editraid.callback(self.event, raid_name="Weekly clear", meeting_server="-", group="Team A")
-        saved = await bot.fetch_signup(123)
+        await storage.save_raid_state(self.raid)
+        with patch.object(views, "update_raid_messages", new=AsyncMock(return_value=False)):
+            await commands.editraid.callback(self.event, raid_name="Weekly clear", meeting_server="-", group="Team A")
+        saved = await storage.fetch_signup(123)
         self.assertEqual(saved["raid_name"], "Weekly clear")
         self.assertIsNone(saved["meeting_server"])
         self.assertEqual(saved["group_name"], "Team A")
         self.assertEqual(saved["reminders_sent"], {"automatic": True})
         self.assertEqual(saved["ready_check_started_at"], 100)
-        self.assertIn(bot.ROSTER_REFRESH_WARNING, self.event.followup.send.await_args.args[0])
+        self.assertIn(config.ROSTER_REFRESH_WARNING, self.event.followup.send.await_args.args[0])
         self.event.channel.send.assert_not_awaited()
 
     async def test_reschedule_deletes_old_start_reminder_before_saving_new_time(self):
         self.raid["start_reminder_message_ids"] = [555]
         self.raid["reminders_sent"] = {"five_minute": True}
-        await bot.save_raid_state(self.raid)
+        await storage.save_raid_state(self.raid)
         message = SimpleNamespace(delete=AsyncMock())
         self.event.channel.get_partial_message = Mock(return_value=message)
-        with patch.object(bot, "update_raid_messages", new=AsyncMock(return_value=True)):
-            await bot.editraid.callback(self.event, date=FUTURE_DATE, time="8PM")
+        with patch.object(views, "update_raid_messages", new=AsyncMock(return_value=True)):
+            await commands.editraid.callback(self.event, date=FUTURE_DATE, time="8PM")
         message.delete.assert_awaited_once()
         self.event.channel.get_partial_message.assert_called_once_with(555)
-        saved = await bot.fetch_signup(123)
+        saved = await storage.fetch_signup(123)
         self.assertEqual(saved["start_reminder_message_ids"], [])
         self.assertEqual(saved["reminders_sent"], {})
-        self.assertEqual(saved["scheduled_at"], bot.parse_raid_datetime(FUTURE_DATE, "8PM"))
+        self.assertEqual(saved["scheduled_at"], scheduling.parse_raid_datetime(FUTURE_DATE, "8PM"))
 
     async def test_failed_old_reminder_cleanup_preserves_schedule_and_reminder_flags(self):
         self.raid["start_reminder_message_ids"] = [555]
         self.raid["reminders_sent"] = {"automatic": True, "five_minute": True}
-        await bot.save_raid_state(self.raid)
+        await storage.save_raid_state(self.raid)
         with (
-            patch.object(bot, "delete_start_reminders", new=AsyncMock(return_value=False)) as cleanup,
-            patch.object(bot, "update_raid_messages", new=AsyncMock()) as refresh,
+            patch.object(posts, "delete_start_reminders", new=AsyncMock(return_value=False)) as cleanup,
+            patch.object(views, "update_raid_messages", new=AsyncMock()) as refresh,
         ):
-            await bot.editraid.callback(self.event, date=FUTURE_DATE, time="8PM")
+            await commands.editraid.callback(self.event, date=FUTURE_DATE, time="8PM")
         cleanup.assert_awaited_once()
         refresh.assert_not_awaited()
         self.event.channel.send.assert_not_awaited()
-        saved = await bot.fetch_signup(123)
+        saved = await storage.fetch_signup(123)
         self.assertEqual(saved["scheduled_at"], self.raid["scheduled_at"])
         self.assertEqual(saved["start_reminder_message_ids"], [555])
         self.assertEqual(saved["reminders_sent"], self.raid["reminders_sent"])
@@ -116,96 +116,96 @@ class ManagementTests(unittest.IsolatedAsyncioTestCase):
             ({"raid_name": " "}, "cannot be blank"),
         ):
             with self.subTest(arguments=arguments):
-                await bot.editraid.callback(self.event, **arguments)
+                await commands.editraid.callback(self.event, **arguments)
                 self.assertIn(expected, self.event.followup.send.await_args.args[0])
-                self.assertEqual((await bot.fetch_signup(123))["scheduled_at"], self.raid["scheduled_at"])
+                self.assertEqual((await storage.fetch_signup(123))["scheduled_at"], self.raid["scheduled_at"])
         self.event.channel.send.assert_not_awaited()
 
     async def test_cleanup_pending_roster_cannot_be_edited_or_ready_checked(self):
         await self.mark_cleanup_pending()
-        for command, arguments in ((bot.editraid, {"raid_name": "Changed"}), (bot.readycheck, {})):
-            with patch.object(bot, "resolve_raid_for_command", side_effect=self.resolve_saved_raid):
+        for command, arguments in ((commands.editraid, {"raid_name": "Changed"}), (commands.readycheck, {})):
+            with patch.object(commands, "resolve_raid_for_command", side_effect=self.resolve_saved_raid):
                 await command.callback(self.event, **arguments)
             self.assertIn("Only an active raid", self.event.followup.send.await_args.args[0])
         self.event.channel.send.assert_not_awaited()
 
     async def test_ready_check_clears_previous_answers_and_accepts_only_signed_players(self):
-        with patch.object(bot, "update_raid_messages", new=AsyncMock(return_value=True)):
-            await bot.readycheck.callback(self.event)
-            saved = await bot.fetch_signup(123)
+        with patch.object(views, "update_raid_messages", new=AsyncMock(return_value=True)):
+            await commands.readycheck.callback(self.event)
+            saved = await storage.fetch_signup(123)
             self.assertIsNone(saved["signups"]["MT"]["ready_status"])
             self.assertNotIn("view", self.event.channel.send.await_args.kwargs)
-            view = bot.ReadyCheckView(123, saved["ready_check_started_at"])
+            view = views.ReadyCheckView(123, saved["ready_check_started_at"])
             try:
                 await view.set_status(self.event, "late")
-                self.assertEqual((await bot.fetch_signup(123))["signups"]["MT"]["ready_status"], "late")
+                self.assertEqual((await storage.fetch_signup(123))["signups"]["MT"]["ready_status"], "late")
                 self.event.user.id = 43
                 await view.set_status(self.event, "ready")
                 self.assertIn("Only players", self.event.followup.send.await_args.args[0])
-                self.assertEqual((await bot.fetch_signup(123))["signups"]["MT"]["ready_status"], "late")
+                self.assertEqual((await storage.fetch_signup(123))["signups"]["MT"]["ready_status"], "late")
             finally:
                 view.stop()
 
     async def test_old_ready_check_cannot_overwrite_new_check(self):
-        view = bot.ReadyCheckView(123, 99)
+        view = views.ReadyCheckView(123, 99)
         try:
             await view.set_status(self.event, "unavailable")
             self.assertIn("has ended", self.event.followup.send.await_args.args[0])
-            self.assertEqual((await bot.fetch_signup(123))["signups"]["MT"]["ready_status"], "ready")
+            self.assertEqual((await storage.fetch_signup(123))["signups"]["MT"]["ready_status"], "ready")
         finally:
             view.stop()
 
     async def test_new_checks_in_same_second_have_distinct_generations(self):
         with (
-            patch.object(bot, "utc_timestamp", return_value=100),
-            patch.object(bot, "update_raid_messages", new=AsyncMock(return_value=True)),
+            patch.object(scheduling, "utc_timestamp", return_value=100),
+            patch.object(views, "update_raid_messages", new=AsyncMock(return_value=True)),
         ):
-            await bot.readycheck.callback(self.event)
-            first = (await bot.fetch_signup(123))["ready_check_started_at"]
-            await bot.readycheck.callback(self.event)
-            second = (await bot.fetch_signup(123))["ready_check_started_at"]
+            await commands.readycheck.callback(self.event)
+            first = (await storage.fetch_signup(123))["ready_check_started_at"]
+            await commands.readycheck.callback(self.event)
+            second = (await storage.fetch_signup(123))["ready_check_started_at"]
         self.assertEqual(first, 101)
         self.assertEqual(second, 102)
 
     async def test_cleanup_pending_roster_rejects_unlock_clear_lock_and_role_changes(self):
         await self.mark_cleanup_pending()
         for command, arguments in (
-            (bot.unlockroster, ()), (bot.clearroster, ()),
-            (bot.lockroster, ()), (bot.raidrole, (self.role,)),
+            (commands.unlockroster, ()), (commands.clearroster, ()),
+            (commands.lockroster, ()), (commands.raidrole, (self.role,)),
         ):
             with self.subTest(command=command.name):
                 with (
-                    patch.object(bot, "save_raid_state", new=AsyncMock()) as save,
-                    patch.object(bot, "update_raid_messages", new=AsyncMock()) as refresh,
-                    patch.object(bot, "add_raid_role", new=AsyncMock()) as add,
-                    patch.object(bot, "resolve_raid_for_command", side_effect=self.resolve_saved_raid),
+                    patch.object(storage, "save_raid_state", new=AsyncMock()) as save,
+                    patch.object(views, "update_raid_messages", new=AsyncMock()) as refresh,
+                    patch.object(roles, "add_raid_role", new=AsyncMock()) as add,
+                    patch.object(commands, "resolve_raid_for_command", side_effect=self.resolve_saved_raid),
                 ):
                     await command.callback(self.event, *arguments)
                 save.assert_not_awaited()
                 refresh.assert_not_awaited()
                 add.assert_not_awaited()
                 self.assertIn("rosters cannot", self.event.followup.send.await_args.args[0])
-        saved = await bot.fetch_signup(123)
+        saved = await storage.fetch_signup(123)
         self.assertTrue(saved["locked"])
         self.assertTrue(saved["cleanup_pending"])
         self.assertEqual(saved["signups"]["MT"]["job"], "Warrior")
 
     async def test_manual_reminder_rechecks_cleanup_pending_state_after_resolving(self):
         async def resolve(*_, **__):
-            snapshot = await bot.fetch_signup(123)
+            snapshot = await storage.fetch_signup(123)
             await self.mark_cleanup_pending()
             return snapshot, None
 
-        with patch.object(bot, "resolve_raid_for_command", side_effect=resolve):
-            await bot.remindraid.callback(self.event)
+        with patch.object(commands, "resolve_raid_for_command", side_effect=resolve):
+            await commands.remindraid.callback(self.event)
         self.event.channel.send.assert_not_awaited()
         self.assertIn("cannot send reminders", self.event.followup.send.await_args.args[0])
 
     async def test_remindraid_pings_standby_when_a_slot_is_open(self):
         self.raid["signups"]["MT"] |= {"user_id": 41, "mention": "<@41>"}
         self.raid["standby"] = {"42": {"user_id": 42, "mention": "<@42>", "roles": ["Healer"]}}
-        await bot.save_raid_state(self.raid)
-        await bot.remindraid.callback(self.event)
+        await storage.save_raid_state(self.raid)
+        await commands.remindraid.callback(self.event)
         self.event.channel.send.assert_awaited_once()
         content = self.event.channel.send.await_args.args[0]
         self.assertIn("<@41>", content)
@@ -214,7 +214,7 @@ class ManagementTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.event.followup.send.await_args.args[0], "Reminder sent.")
 
     def test_fixed_cleanup_has_no_finish_command_or_duration_setting(self):
-        self.assertNotIn("finishraid", {command.name for command in bot.tree.get_commands()})
-        for command in (bot.raidsetup, bot.raidpreset, bot.editraid):
+        self.assertNotIn("finishraid", {command.name for command in client.tree.get_commands()})
+        for command in (commands.raidsetup, commands.raidpreset, commands.editraid):
             self.assertNotIn("duration_minutes", {parameter.name for parameter in command.parameters})
 

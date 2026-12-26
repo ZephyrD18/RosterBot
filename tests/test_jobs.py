@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock, patch
 
 import aiosqlite
 
-import bot
+from rosterbot import config, roles, roster, storage, views
 from test_bot import sample_raid
 from test_interactions import interaction
 from test_storage import make_raid
@@ -16,18 +16,18 @@ RANGED = ("Bard", "Machinist", "Dancer", "Black Mage", "Summoner", "Red Mage", "
 
 class JobChoiceTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
-        self.original_db_path = bot.DB_PATH
+        self.original_db_path = storage.DB_PATH
         self.directory = tempfile.TemporaryDirectory()
-        bot.DB_PATH = str(Path(self.directory.name) / "raids.db")
-        await bot.init_db()
+        storage.DB_PATH = str(Path(self.directory.name) / "raids.db")
+        await storage.init_db()
         self.event, _ = interaction()
         self.event.response.send_message = AsyncMock()
         self.raid = sample_raid() | {"roster_message_id": None}
-        self.raid["signups"]["MT"] = bot.player_from_user(self.event.user)
-        await bot.insert_raid(self.raid)
+        self.raid["signups"]["MT"] = roster.player_from_user(self.event.user)
+        await storage.insert_raid(self.raid)
 
     async def asyncTearDown(self):
-        bot.DB_PATH = self.original_db_path
+        storage.DB_PATH = self.original_db_path
         self.directory.cleanup()
 
     def test_every_slot_has_only_appropriate_clickable_jobs(self):
@@ -43,108 +43,108 @@ class JobChoiceTests(unittest.IsolatedAsyncioTestCase):
         }
         for role_key, jobs in expected.items():
             with self.subTest(role_key=role_key):
-                view = bot.JobChoiceView(123, 42, role_key)
+                view = views.JobChoiceView(123, 42, role_key)
                 self.assertEqual(tuple(option.value for option in view.menu.options), jobs)
                 self.assertEqual(view.menu.min_values, 1)
                 self.assertEqual(view.menu.max_values, 1)
                 view.stop()
-        self.assertEqual(len(bot.ALL_JOBS), 21)
+        self.assertEqual(len(config.ALL_JOBS), 21)
 
     def test_both_ranged_slots_offer_all_seven_ranged_jobs(self):
-        self.assertEqual(bot.compatible_jobs("R1"), RANGED)
-        self.assertEqual(bot.compatible_jobs("R2"), RANGED)
-        self.assertEqual((bot.ROLE_LABELS["R1"], bot.ROLE_LABELS["R2"]), ("Ranged 1", "Ranged 2"))
+        self.assertEqual(config.compatible_jobs("R1"), RANGED)
+        self.assertEqual(config.compatible_jobs("R2"), RANGED)
+        self.assertEqual((config.ROLE_LABELS["R1"], config.ROLE_LABELS["R2"]), ("Ranged 1", "Ranged 2"))
 
     def test_ranged_jobs_saved_before_the_merge_still_load(self):
-        signups = bot.decode_signups(json.dumps({
+        signups = roster.decode_signups(json.dumps({
             "R1": {"user_id": 1, "job": "Bard"}, "R2": {"user_id": 2, "job": "Black Mage"},
         }))
-        dps = next(f.value for f in bot.roster_embed(make_raid() | {"signups": signups}).fields if f.name == "DPS")
+        dps = next(f.value for f in roster.roster_embed(make_raid() | {"signups": signups}).fields if f.name == "DPS")
         self.assertIn("**Ranged 1:** <@1> · Bard", dps)
         self.assertIn("**Ranged 2:** <@2> · Black Mage", dps)
 
     async def test_caster_can_take_ranged_1(self):
         self.raid["signups"]["R1"] = self.raid["signups"].pop("MT")
-        await bot.save_raid_state(self.raid)
-        view = bot.JobChoiceView(123, 42, "R1")
-        with patch.object(bot, "update_raid_messages", new=AsyncMock(return_value=True)):
+        await storage.save_raid_state(self.raid)
+        view = views.JobChoiceView(123, 42, "R1")
+        with patch.object(views, "update_raid_messages", new=AsyncMock(return_value=True)):
             await view.set_job(self.event, "Pictomancer")
-        self.assertEqual((await bot.fetch_signup(123))["signups"]["R1"]["job"], "Pictomancer")
+        self.assertEqual((await storage.fetch_signup(123))["signups"]["R1"]["job"], "Pictomancer")
         view.stop()
 
     async def test_warrior_choice_opens_clickable_mount_question_and_no_is_saved(self):
-        view = bot.JobChoiceView(123, 42, "MT")
-        with patch.object(bot, "update_raid_messages", new=AsyncMock(return_value=True)):
+        view = views.JobChoiceView(123, 42, "MT")
+        with patch.object(views, "update_raid_messages", new=AsyncMock(return_value=True)):
             await view.set_job(self.event, "Warrior")
-            self.assertEqual((await bot.fetch_signup(123))["signups"]["MT"]["job"], "Warrior")
+            self.assertEqual((await storage.fetch_signup(123))["signups"]["MT"]["job"], "Warrior")
             message = self.event.edit_original_response.await_args.kwargs
             self.assertIn("Do you still need the mount?", message["content"])
             mount = message["view"]
             self.assertEqual([button.label for button in mount.children], ["Yes", "No"])
             await mount.set_mount_status(self.event, False)
-        saved = (await bot.fetch_signup(123))["signups"]["MT"]
+        saved = (await storage.fetch_signup(123))["signups"]["MT"]
         self.assertEqual(saved["job"], "Warrior")
         self.assertFalse(saved["needs_mount"])
         mount.stop()
 
     async def test_main_role_click_opens_job_menu_before_mount(self):
-        view = bot.RaidSignupView(self.raid)
+        view = views.RaidSignupView(self.raid)
         with (
-            patch.object(bot, "update_raid_messages", new=AsyncMock(return_value=True)),
-            patch.object(bot, "add_raid_role", new=AsyncMock(return_value=None)),
+            patch.object(views, "update_raid_messages", new=AsyncMock(return_value=True)),
+            patch.object(roles, "add_raid_role", new=AsyncMock(return_value=None)),
         ):
             await view.handle_role(self.event, "OT", "Off Tank")
         picker = self.event.followup.send.await_args.kwargs["view"]
-        self.assertIsInstance(picker, bot.JobChoiceView)
+        self.assertIsInstance(picker, views.JobChoiceView)
         self.assertEqual(picker.role_key, "OT")
-        self.assertEqual(set((await bot.fetch_signup(123))["signups"]), {"OT"})
+        self.assertEqual(set((await storage.fetch_signup(123))["signups"]), {"OT"})
         picker.stop()
         view.stop()
 
     async def test_tank_slot_rejects_dps_job_without_changing_saved_state(self):
-        view = bot.JobChoiceView(123, 42, "MT")
+        view = views.JobChoiceView(123, 42, "MT")
         await view.set_job(self.event, "Black Mage")
-        self.assertIsNone((await bot.fetch_signup(123))["signups"]["MT"]["job"])
+        self.assertIsNone((await storage.fetch_signup(123))["signups"]["MT"]["job"])
         self.assertIn("does not fit", self.event.followup.send.await_args.args[0])
         view.stop()
 
     async def test_picker_rejects_another_player(self):
-        view = bot.JobChoiceView(123, 99, "MT")
+        view = views.JobChoiceView(123, 99, "MT")
         await view.set_job(self.event, "Warrior")
-        self.assertIsNone((await bot.fetch_signup(123))["signups"]["MT"]["job"])
+        self.assertIsNone((await storage.fetch_signup(123))["signups"]["MT"]["job"])
         self.event.response.send_message.assert_awaited_once()
         view.stop()
 
     async def test_stale_picker_cannot_change_new_slot(self):
-        view = bot.JobChoiceView(123, 42, "MT")
+        view = views.JobChoiceView(123, 42, "MT")
         self.raid["signups"]["M1"] = self.raid["signups"].pop("MT")
-        await bot.save_raid_state(self.raid)
+        await storage.save_raid_state(self.raid)
         await view.set_job(self.event, "Warrior")
-        self.assertIsNone((await bot.fetch_signup(123))["signups"]["M1"]["job"])
+        self.assertIsNone((await storage.fetch_signup(123))["signups"]["M1"]["job"])
         self.assertIn("signup changed", self.event.followup.send.await_args.args[0])
         view.stop()
 
     async def test_cleanup_pending_raid_rejects_job_changes_and_disables_all_buttons(self):
         self.raid["cleanup_pending"] = True
         self.raid["locked"] = True
-        async with aiosqlite.connect(bot.DB_PATH) as db:
+        async with aiosqlite.connect(storage.DB_PATH) as db:
             await db.execute("UPDATE signups SET cleanup_pending = 1, locked = 1 WHERE signup_message_id = 123")
             await db.commit()
-        picker = bot.JobChoiceView(123, 42, "MT")
+        picker = views.JobChoiceView(123, 42, "MT")
         await picker.set_job(self.event, "Warrior")
-        self.assertIsNone((await bot.fetch_signup(123))["signups"]["MT"]["job"])
-        view = bot.RaidSignupView(self.raid)
+        self.assertIsNone((await storage.fetch_signup(123))["signups"]["MT"]["job"])
+        view = views.RaidSignupView(self.raid)
         self.assertTrue(all(item.disabled for item in view.children))
         picker.stop()
         view.stop()
 
     async def test_locked_roster_rejects_an_open_job_picker(self):
-        view = bot.JobChoiceView(123, 42, "MT")
+        view = views.JobChoiceView(123, 42, "MT")
         self.raid["locked"] = True
-        await bot.save_raid_state(self.raid)
-        with patch.object(bot, "update_raid_messages", new=AsyncMock(return_value=True)) as refresh:
+        await storage.save_raid_state(self.raid)
+        with patch.object(views, "update_raid_messages", new=AsyncMock(return_value=True)) as refresh:
             await view.set_job(self.event, "Warrior")
-        self.assertIsNone((await bot.fetch_signup(123))["signups"]["MT"]["job"])
+        self.assertIsNone((await storage.fetch_signup(123))["signups"]["MT"]["job"])
         self.assertIn("locked", self.event.followup.send.await_args.args[0])
         self.event.edit_original_response.assert_not_awaited()
         refresh.assert_not_awaited()
@@ -152,8 +152,8 @@ class JobChoiceTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_locked_roster_disables_and_rejects_the_job_button(self):
         self.raid["locked"] = True
-        await bot.save_raid_state(self.raid)
-        view = bot.RaidSignupView(self.raid)
+        await storage.save_raid_state(self.raid)
+        view = views.RaidSignupView(self.raid)
         job_button = next(item for item in view.children if item.custom_id == "raid_signup:123:job")
         mount_button = next(item for item in view.children if item.custom_id == "raid_signup:123:mount")
         self.assertTrue(job_button.disabled)
@@ -165,11 +165,11 @@ class JobChoiceTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_standby_player_selects_a_main_role_before_choosing_a_job(self):
         self.raid["signups"] = {}
-        self.raid["standby"]["42"] = bot.player_from_user(self.event.user) | {"roles": ["Healer"]}
-        await bot.save_raid_state(self.raid)
-        view = bot.RaidSignupView(self.raid)
+        self.raid["standby"]["42"] = roster.player_from_user(self.event.user) | {"roles": ["Healer"]}
+        await storage.save_raid_state(self.raid)
+        view = views.RaidSignupView(self.raid)
         await view.job_callback(self.event)
         self.assertIn("Choose an open roster role first", self.event.followup.send.await_args.args[0])
         self.assertNotIn("view", self.event.followup.send.await_args.kwargs)
-        self.assertNotIn("job", (await bot.fetch_signup(123))["standby"]["42"])
+        self.assertNotIn("job", (await storage.fetch_signup(123))["standby"]["42"])
         view.stop()

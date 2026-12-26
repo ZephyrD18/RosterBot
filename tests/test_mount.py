@@ -2,7 +2,7 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
-import bot
+from rosterbot import storage, views
 
 
 def make_raid(*, standby=False, locked=False, needs_mount=None):
@@ -27,7 +27,7 @@ def interaction():
 
 class MountStatusTests(unittest.IsolatedAsyncioTestCase):
     async def test_persistent_mount_button_remains_available_when_roster_is_locked(self):
-        view = bot.RaidSignupView(make_raid(locked=True))
+        view = views.RaidSignupView(make_raid(locked=True))
         button = next(item for item in view.children if item.label == "Mount Status")
 
         self.assertTrue(view.is_persistent())
@@ -44,13 +44,13 @@ class MountStatusTests(unittest.IsolatedAsyncioTestCase):
                     event.response.defer.assert_awaited_once_with(ephemeral=True, thinking=True)
                     return raid
 
-                with patch.object(bot, "fetch_signup", new=fetch):
-                    await bot.RaidSignupView(raid).mount_callback(event)
+                with patch.object(storage, "fetch_signup", new=fetch):
+                    await views.RaidSignupView(raid).mount_callback(event)
 
                 sent = event.followup.send.await_args
                 self.assertTrue(sent.kwargs["ephemeral"])
                 picker = sent.kwargs["view"]
-                self.assertIsInstance(picker, bot.MountNeedView)
+                self.assertIsInstance(picker, views.MountNeedView)
                 self.assertEqual((picker.signup_message_id, picker.user_id), (123, 42))
 
     async def test_deleted_rosters_and_unregistered_players_do_not_get_a_picker(self):
@@ -60,8 +60,8 @@ class MountStatusTests(unittest.IsolatedAsyncioTestCase):
         ):
             with self.subTest(message=message):
                 event = interaction()
-                with patch.object(bot, "fetch_signup", new=AsyncMock(return_value=saved_raid)):
-                    await bot.RaidSignupView(make_raid()).mount_callback(event)
+                with patch.object(storage, "fetch_signup", new=AsyncMock(return_value=saved_raid)):
+                    await views.RaidSignupView(make_raid()).mount_callback(event)
 
                 sent = event.followup.send.await_args
                 self.assertIn(message, sent.args[0])
@@ -71,11 +71,11 @@ class MountStatusTests(unittest.IsolatedAsyncioTestCase):
         raid = make_raid(locked=True, needs_mount=True)
         event = interaction()
         with (
-            patch.object(bot, "fetch_signup", new=AsyncMock(return_value=raid)),
-            patch.object(bot, "save_raid_state", new=AsyncMock()) as save,
-            patch.object(bot, "update_raid_messages", new=AsyncMock()),
+            patch.object(storage, "fetch_signup", new=AsyncMock(return_value=raid)),
+            patch.object(storage, "save_raid_state", new=AsyncMock()) as save,
+            patch.object(views, "update_raid_messages", new=AsyncMock()),
         ):
-            await bot.RaidSignupView(raid).mount_callback(event)
+            await views.RaidSignupView(raid).mount_callback(event)
             picker = event.followup.send.await_args.kwargs["view"]
             await picker.set_mount_status(interaction(), False)
 
@@ -86,13 +86,13 @@ class MountStatusTests(unittest.IsolatedAsyncioTestCase):
         raid = make_raid(locked=True, needs_mount=True) | {"cleanup_pending": True}
         event = interaction()
         with (
-            patch.object(bot, "fetch_signup", new=AsyncMock(return_value=raid)),
-            patch.object(bot, "save_raid_state", new=AsyncMock()) as save,
-            patch.object(bot, "update_raid_messages", new=AsyncMock()) as refresh,
+            patch.object(storage, "fetch_signup", new=AsyncMock(return_value=raid)),
+            patch.object(storage, "save_raid_state", new=AsyncMock()) as save,
+            patch.object(views, "update_raid_messages", new=AsyncMock()) as refresh,
         ):
-            await bot.RaidSignupView(raid).mount_callback(event)
+            await views.RaidSignupView(raid).mount_callback(event)
             self.assertNotIn("view", event.followup.send.await_args.kwargs)
-            picker = bot.MountNeedView(123, 42)
+            picker = views.MountNeedView(123, 42)
             try:
                 await picker.set_mount_status(event, False)
             finally:

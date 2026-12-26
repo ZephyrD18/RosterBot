@@ -5,27 +5,29 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
-import bot
+import discord
+
+from rosterbot import config, storage, views
 from test_bot import sample_raid
 
 
 class StandbyTimeoutTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
-        self.original_db_path = bot.DB_PATH
+        self.original_db_path = storage.DB_PATH
         self.directory = tempfile.TemporaryDirectory()
-        bot.DB_PATH = str(Path(self.directory.name) / "raids.db")
-        await bot.init_db()
+        storage.DB_PATH = str(Path(self.directory.name) / "raids.db")
+        await storage.init_db()
         self.raid = sample_raid()
         self.raid["standby"]["42"] = {
             "user_id": 42, "display_name": "Tester", "mention": "<@42>", "roles": ["Tank"],
         }
-        await bot.insert_raid(self.raid)
+        await storage.insert_raid(self.raid)
         self.views = []
 
     async def asyncTearDown(self):
         for view in self.views:
             view.stop()
-        bot.DB_PATH = self.original_db_path
+        storage.DB_PATH = self.original_db_path
         self.directory.cleanup()
 
     def event(self):
@@ -38,7 +40,7 @@ class StandbyTimeoutTests(unittest.IsolatedAsyncioTestCase):
         )
 
     def picker(self, roles=None):
-        view = bot.StandbyRoleView(123, 42, roles)
+        view = views.StandbyRoleView(123, 42, roles)
         self.views.append(view)
         return view
 
@@ -47,8 +49,8 @@ class StandbyTimeoutTests(unittest.IsolatedAsyncioTestCase):
         message = SimpleNamespace(edit=AsyncMock())
         view.message = message
         with (
-            patch.object(bot, "fetch_signup", new=AsyncMock()) as fetch,
-            patch.object(bot, "save_raid_state", new=AsyncMock()) as save,
+            patch.object(storage, "fetch_signup", new=AsyncMock()) as fetch,
+            patch.object(storage, "save_raid_state", new=AsyncMock()) as save,
         ):
             await view.on_timeout()
         message.edit.assert_awaited_once_with(
@@ -59,23 +61,23 @@ class StandbyTimeoutTests(unittest.IsolatedAsyncioTestCase):
         save.assert_not_awaited()
         self.assertTrue(view.is_finished())
         self.assertIsNone(view.message)
-        self.assertEqual((await bot.fetch_signup(123))["standby"]["42"]["roles"], ["Tank"])
+        self.assertEqual((await storage.fetch_signup(123))["standby"]["42"]["roles"], ["Tank"])
 
     async def test_expiry_handles_a_discord_edit_failure(self):
         view = self.picker()
         response = SimpleNamespace(status=403, reason="Forbidden")
-        view.message = SimpleNamespace(edit=AsyncMock(side_effect=bot.discord.Forbidden(response, "Denied")))
+        view.message = SimpleNamespace(edit=AsyncMock(side_effect=discord.Forbidden(response, "Denied")))
         with self.assertLogs("rosterbot", level="ERROR"):
             await view.on_timeout()
         self.assertTrue(view.is_finished())
         self.assertIsNone(view.message)
-        self.assertEqual((await bot.fetch_signup(123))["standby"]["42"]["roles"], ["Tank"])
+        self.assertEqual((await storage.fetch_signup(123))["standby"]["42"]["roles"], ["Tank"])
 
     async def test_opening_picker_retains_the_private_message_for_expiry(self):
         event = self.event()
         message = SimpleNamespace(edit=AsyncMock())
         event.followup.send.return_value = message
-        signup = bot.RaidSignupView(self.raid)
+        signup = views.RaidSignupView(self.raid)
         self.views.append(signup)
         await signup.standby_callback(event)
         arguments = event.followup.send.await_args
@@ -91,8 +93,8 @@ class StandbyTimeoutTests(unittest.IsolatedAsyncioTestCase):
         )
 
     async def test_each_category_button_acknowledges_before_loading_saved_state(self):
-        original_fetch = bot.fetch_signup
-        for category in bot.STANDBY_CHOICES:
+        original_fetch = storage.fetch_signup
+        for category in config.STANDBY_CHOICES:
             with self.subTest(category=category):
                 view = self.picker()
                 event = self.event()
@@ -105,7 +107,7 @@ class StandbyTimeoutTests(unittest.IsolatedAsyncioTestCase):
                     return await original_fetch(signup_message_id)
 
                 button = next(item for item in view.children if item.label == category)
-                with patch.object(bot, "fetch_signup", new=delayed_fetch):
+                with patch.object(storage, "fetch_signup", new=delayed_fetch):
                     task = asyncio.create_task(button.callback(event))
                     try:
                         await asyncio.wait_for(entered.wait(), timeout=2)
@@ -115,18 +117,18 @@ class StandbyTimeoutTests(unittest.IsolatedAsyncioTestCase):
                         resume.set()
                         await task
                 self.assertEqual(view.roles, [category])
-                self.assertEqual((await bot.fetch_signup(123))["standby"]["42"]["roles"], ["Tank"])
+                self.assertEqual((await storage.fetch_signup(123))["standby"]["42"]["roles"], ["Tank"])
 
     async def test_expiry_does_not_replace_a_successful_confirmation(self):
         view = self.picker(["Healer"])
         message = SimpleNamespace(edit=AsyncMock())
         view.message = message
         event = self.event()
-        with patch.object(bot, "update_raid_messages", new=AsyncMock(return_value=True)):
+        with patch.object(views, "update_raid_messages", new=AsyncMock(return_value=True)):
             await view.confirm_callback(event)
         await view.on_timeout()
         message.edit.assert_not_awaited()
-        self.assertEqual((await bot.fetch_signup(123))["standby"]["42"]["roles"], ["Healer"])
+        self.assertEqual((await storage.fetch_signup(123))["standby"]["42"]["roles"], ["Healer"])
         self.assertIn("confirmed", event.edit_original_response.await_args.kwargs["content"])
 
     async def test_expiry_uses_the_latest_interaction_after_draft_edits(self):
@@ -143,4 +145,4 @@ class StandbyTimeoutTests(unittest.IsolatedAsyncioTestCase):
         original.edit.assert_not_awaited()
         toggled.edit.assert_not_awaited()
         cleared.edit.assert_awaited_once()
-        self.assertEqual((await bot.fetch_signup(123))["standby"]["42"]["roles"], ["Tank"])
+        self.assertEqual((await storage.fetch_signup(123))["standby"]["42"]["roles"], ["Tank"])

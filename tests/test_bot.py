@@ -6,8 +6,9 @@ from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
 import aiosqlite
+import discord
 
-import bot
+from rosterbot import client, commands, config, posts, roster, scheduling, storage, views
 
 
 FUTURE_DATE = (datetime.now(timezone.utc) + timedelta(days=60)).strftime("%m/%d/%Y")
@@ -43,7 +44,7 @@ class FakeChannel:
         self.send_attempts += 1
         if self.send_attempts == self.fail_on_send:
             response = type("FakeHTTPResponse", (), {"status": 500, "reason": "Test failure"})()
-            raise bot.discord.HTTPException(response, "Simulated Discord failure")
+            raise discord.HTTPException(response, "Simulated Discord failure")
 
         message = FakeMessage(len(self.messages) + 1, content=content, embed=embed)
         self.messages.append(message)
@@ -106,7 +107,7 @@ def sample_raid() -> dict:
         "reminders_sent": {},
         "reminder_offset": 86400,
         "raid_role_id": None,
-        "raid_role_name": bot.DEFAULT_RAID_ROLE_NAME,
+        "raid_role_name": config.DEFAULT_RAID_ROLE_NAME,
         "announcement_message_id": None,
         "setup_message": "This belongs only in the announcement.",
         "notify_role_id": None,
@@ -117,19 +118,19 @@ def sample_raid() -> dict:
 
 class RosterFormattingTests(unittest.TestCase):
     def test_removed_role_restriction_command_is_not_registered(self):
-        command_names = {command.name for command in bot.tree.get_commands()}
+        command_names = {command.name for command in client.tree.get_commands()}
 
         self.assertNotIn("rolerestrictions", command_names)
 
     def test_standby_removal_reports_whether_an_entry_existed(self):
         standby = {"42": {"roles": ["Tank"]}}
 
-        self.assertTrue(bot.remove_user_from_standby(standby, 42))
-        self.assertFalse(bot.remove_user_from_standby(standby, 42))
+        self.assertTrue(roster.remove_user_from_standby(standby, 42))
+        self.assertFalse(roster.remove_user_from_standby(standby, 42))
         self.assertEqual(standby, {})
 
     def test_roster_card_does_not_repeat_announcement_message(self):
-        embed = bot.roster_embed(sample_raid())
+        embed = roster.roster_embed(sample_raid())
 
         self.assertNotIn("This belongs only in the announcement.", embed.description)
         self.assertIn("Choose a role, pick your job", embed.description)
@@ -144,7 +145,7 @@ class RosterFormattingTests(unittest.TestCase):
             "job": "Warrior",
         }
 
-        embed = bot.roster_embed(raid)
+        embed = roster.roster_embed(raid)
         tanks = next(field.value for field in embed.fields if field.name == "Tanks")
         self.assertIn("1/8 signed up", embed.description)
         self.assertIn("Warrior", tanks)
@@ -153,7 +154,7 @@ class RosterFormattingTests(unittest.TestCase):
     def test_large_standby_list_stays_within_discord_field_limit(self):
         lines = [f"<@{user_id}> - Any - Needs Mount" for user_id in range(1000, 1100)]
 
-        value = bot.fit_embed_lines(lines, "No standby players.")
+        value = roster.fit_embed_lines(lines, "No standby players.")
 
         self.assertLessEqual(len(value), 1024)
         self.assertIn("more.", value)
@@ -161,14 +162,14 @@ class RosterFormattingTests(unittest.TestCase):
     def test_large_roster_export_is_split_into_discord_sized_chunks(self):
         text = "\n".join(f"Standby player {index}" for index in range(300))
 
-        chunks = bot.chunk_text_lines(text)
+        chunks = roster.chunk_text_lines(text)
 
         self.assertGreater(len(chunks), 1)
         self.assertTrue(all(len(chunk) <= 1900 for chunk in chunks))
         self.assertEqual("\n".join(chunks), text)
 
     def test_compact_pm_time_uses_pacific_daylight_time(self):
-        timestamp = bot.parse_raid_datetime("9/12/2026", "10PM")
+        timestamp = scheduling.parse_raid_datetime("9/12/2026", "10PM")
         expected = int(datetime(2026, 9, 13, 5, 0, tzinfo=timezone.utc).timestamp())
 
         self.assertEqual(timestamp, expected)
@@ -176,25 +177,25 @@ class RosterFormattingTests(unittest.TestCase):
     def test_reminder_window_allows_normal_command_latency(self):
         now = 1_000_000
 
-        self.assertEqual(bot.choose_reminder_offset(now + 86400 - 30, now=now), 86400)
+        self.assertEqual(scheduling.choose_reminder_offset(now + 86400 - 30, now=now), 86400)
 
 
 class DatabaseTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
-        self.original_db_path = bot.DB_PATH
+        self.original_db_path = storage.DB_PATH
         self.temp_directory = tempfile.TemporaryDirectory()
-        bot.DB_PATH = str(Path(self.temp_directory.name) / "raids.db")
-        bot.locks.clear()
-        await bot.init_db()
+        storage.DB_PATH = str(Path(self.temp_directory.name) / "raids.db")
+        client.locks.clear()
+        await storage.init_db()
 
     async def asyncTearDown(self):
-        bot.locks.clear()
-        bot.DB_PATH = self.original_db_path
+        client.locks.clear()
+        storage.DB_PATH = self.original_db_path
         self.temp_directory.cleanup()
 
     async def test_reminder_update_does_not_overwrite_roster_data(self):
         signups = {"MT": {"user_id": 42, "display_name": "Tester", "mention": "<@42>"}}
-        async with aiosqlite.connect(bot.DB_PATH) as db:
+        async with aiosqlite.connect(storage.DB_PATH) as db:
             await db.execute(
                 """
                 INSERT INTO signups (signup_message_id, raid_name, date, time, signups)
@@ -204,20 +205,20 @@ class DatabaseTests(unittest.IsolatedAsyncioTestCase):
             )
             await db.commit()
 
-        loaded_raid = await bot.fetch_signup(123)
+        loaded_raid = await storage.fetch_signup(123)
         self.assertEqual(loaded_raid["signups"]["MT"]["user_id"], 42)
         self.assertNotIn("waitlist", loaded_raid)
         self.assertNotIn("confirmations", loaded_raid)
         self.assertNotIn("role_restrictions", loaded_raid)
-        await bot.save_raid_state(loaded_raid)
+        await storage.save_raid_state(loaded_raid)
         expected_signups = loaded_raid["signups"]
 
         raid = sample_raid()
         raid["reminders_sent"] = {"automatic": True}
         raid["reminder_offset"] = 43200
-        await bot.save_reminder_state(raid)
+        await storage.save_reminder_state(raid)
 
-        async with aiosqlite.connect(bot.DB_PATH) as db:
+        async with aiosqlite.connect(storage.DB_PATH) as db:
             async with db.execute(
                 "SELECT signups, reminders_sent, reminder_offset FROM signups WHERE signup_message_id = ?",
                 (123,),
@@ -231,7 +232,7 @@ class DatabaseTests(unittest.IsolatedAsyncioTestCase):
     async def test_create_raid_saves_one_card_and_separate_announcement(self):
         interaction = FakeInteraction()
 
-        await bot.create_raid(
+        await posts.create_raid(
             interaction,
             "Recollection EX",
             FUTURE_DATE,
@@ -245,7 +246,7 @@ class DatabaseTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNotNone(interaction.channel.messages[0].view)
         self.assertIn("Pick a role and get ready!", interaction.channel.messages[1].content)
 
-        raid = await bot.fetch_signup(interaction.channel.messages[0].id)
+        raid = await storage.fetch_signup(interaction.channel.messages[0].id)
         self.assertEqual(raid["announcement_message_id"], interaction.channel.messages[1].id)
         self.assertIsNone(raid["roster_message_id"])
         self.assertNotIn("duration_minutes", raid)
@@ -255,7 +256,7 @@ class DatabaseTests(unittest.IsolatedAsyncioTestCase):
         interaction = FakeInteraction(fail_on_send=2)
 
         with self.assertLogs("rosterbot", level="ERROR"):
-            await bot.create_raid(
+            await posts.create_raid(
                 interaction,
                 "Recollection EX",
                 FUTURE_DATE,
@@ -266,7 +267,7 @@ class DatabaseTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(len(interaction.channel.messages), 1)
         self.assertTrue(all(not message.deleted for message in interaction.channel.messages))
-        raid = await bot.fetch_signup(interaction.channel.messages[0].id)
+        raid = await storage.fetch_signup(interaction.channel.messages[0].id)
         self.assertIsNotNone(raid)
         self.assertIsNone(raid["announcement_message_id"])
         self.assertIsNone(raid["roster_message_id"])
@@ -274,7 +275,7 @@ class DatabaseTests(unittest.IsolatedAsyncioTestCase):
     async def test_help_embed_stays_within_discord_limits(self):
         interaction = FakeInteraction()
 
-        await bot.help_command.callback(interaction)
+        await commands.help_command.callback(interaction)
         embed = interaction.response.embed
 
         self.assertLessEqual(len(embed), 6000)
@@ -293,7 +294,7 @@ class DatabaseTests(unittest.IsolatedAsyncioTestCase):
             }
         }
 
-        async with aiosqlite.connect(bot.DB_PATH) as db:
+        async with aiosqlite.connect(storage.DB_PATH) as db:
             await db.execute(
                 """
                 INSERT INTO signups (
@@ -331,11 +332,11 @@ class DatabaseTests(unittest.IsolatedAsyncioTestCase):
             await db.commit()
 
         interaction = FakeInteraction()
-        view = bot.RaidSignupView(raid)
-        with patch.object(bot, "update_raid_messages", new=AsyncMock(return_value=True)):
+        view = views.RaidSignupView(raid)
+        with patch.object(views, "update_raid_messages", new=AsyncMock(return_value=True)):
             await view.resign_callback(interaction)
 
-        saved_raid = await bot.fetch_signup(raid["signup_message_id"])
+        saved_raid = await storage.fetch_signup(raid["signup_message_id"])
         self.assertEqual(saved_raid["standby"], {})
         self.assertIn("resigned from the standby list", interaction.followup.messages[-1])
 
