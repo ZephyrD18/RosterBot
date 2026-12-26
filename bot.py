@@ -4,6 +4,7 @@ import json
 import logging
 import os
 from collections.abc import Iterable
+from contextlib import asynccontextmanager
 from datetime import date, datetime, time as datetime_time, timedelta, timezone
 from pathlib import Path
 from weakref import WeakValueDictionary
@@ -554,7 +555,7 @@ async def init_role_recovery_db(db):
 
 async def save_role_update(guild_id: int, user_id: int, role_id: int, role_name: str, action: str, reason: str, *, replacement_role_id=None):
     # Callers hold the member/role lock; one durable intent survives roster deletion.
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with connect_db() as db:
         await db.execute(
             """
             INSERT INTO role_retries (guild_id, user_id, role_id, role_name, action, reason, replacement_role_id)
@@ -586,8 +587,7 @@ async def queue_role_change(guild, user_id: int, role, old_role, raid: dict):
 
 
 async def retry_pending_role_updates(guild_id: int | None = None, *, due_at: int | None = None) -> list[str]:
-    async with aiosqlite.connect(DB_PATH) as db:
-        db.row_factory = aiosqlite.Row
+    async with connect_db() as db:
         async with db.execute(
             """
             SELECT * FROM role_retries
@@ -625,7 +625,7 @@ async def defer_role_update(update: dict) -> None:
     # Callers hold the member/role lock.
     current_time = now()
     key = (update["guild_id"], update["user_id"], update["role_id"])
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with connect_db() as db:
         async with db.execute(
             "SELECT attempts, failing_since FROM role_retries WHERE guild_id = ? AND user_id = ? AND role_id = ?", key,
         ) as cursor:
@@ -652,8 +652,7 @@ async def apply_role_update(update: dict) -> str | None:
     guild = bot.get_guild(update["guild_id"])
     if guild is None:
         return "Role updates remain saved because I cannot access the server."
-    async with aiosqlite.connect(DB_PATH) as db:
-        db.row_factory = aiosqlite.Row
+    async with connect_db() as db:
         key = (update["guild_id"], update["user_id"], update["role_id"])
         async with db.execute(
             "SELECT * FROM role_retries WHERE guild_id = ? AND user_id = ? AND role_id = ?", key,
@@ -838,6 +837,13 @@ def require_roster_manager(interaction: discord.Interaction) -> tuple[bool, str 
 
 # --- Database ---
 
+@asynccontextmanager
+async def connect_db():
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        yield db
+
+
 RAID_COLUMNS = """
     signup_message_id, roster_message_id, channel_id, raid_name, date, time,
     signups, standby, scheduled_at, timezone, locked, group_name,
@@ -851,7 +857,7 @@ RAID_COLUMNS = """
 
 async def init_db():
     Path(DB_PATH).parent.mkdir(parents=True, exist_ok=True)
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with connect_db() as db:
         await db.execute("PRAGMA journal_mode=WAL")
         await db.execute("PRAGMA busy_timeout=5000")
         await db.execute(
@@ -986,69 +992,51 @@ def raid_from_row(row) -> dict | None:
     return raid
 
 
+async def fetch_raids(where_sql: str, params: tuple = ()) -> list[dict]:
+    """Load raids matching a fixed SQL condition; pass every value through params."""
+    async with connect_db() as db:
+        async with db.execute(f"SELECT {RAID_COLUMNS} FROM signups WHERE {where_sql}", params) as cursor:
+            return [raid_from_row(row) for row in await cursor.fetchall()]
+
+
 async def fetch_signup(signup_message_id: int):
-    async with aiosqlite.connect(DB_PATH) as db:
-        db.row_factory = aiosqlite.Row
-        async with db.execute(
-            f"SELECT {RAID_COLUMNS} FROM signups WHERE signup_message_id = ?",
-            (signup_message_id,),
-        ) as cursor:
-            return raid_from_row(await cursor.fetchone())
+    raids = await fetch_raids("signup_message_id = ?", (signup_message_id,))
+    return raids[0] if raids else None
 
 
 async def fetch_latest_signup_for_channel(channel_id: int):
-    async with aiosqlite.connect(DB_PATH) as db:
-        db.row_factory = aiosqlite.Row
-        async with db.execute(
-            f"""
-            SELECT {RAID_COLUMNS}
-            FROM signups
-            WHERE channel_id = ? AND cleanup_pending = 0
-            ORDER BY signup_message_id DESC
-            LIMIT 1
-            """,
-            (channel_id,),
-        ) as cursor:
-            return raid_from_row(await cursor.fetchone())
+    raids = await fetch_raids(
+        "channel_id = ? AND cleanup_pending = 0 ORDER BY signup_message_id DESC LIMIT 1",
+        (channel_id,),
+    )
+    return raids[0] if raids else None
 
 
 async def fetch_all_raids():
-    async with aiosqlite.connect(DB_PATH) as db:
-        db.row_factory = aiosqlite.Row
-        async with db.execute(
-            f"SELECT {RAID_COLUMNS} FROM signups WHERE cleanup_pending = 0",
-        ) as cursor:
-            return [raid_from_row(row) for row in await cursor.fetchall()]
+    return await fetch_raids("cleanup_pending = 0")
 
 
 async def fetch_raids_for_role(role_id: int, role_name: str):
-    async with aiosqlite.connect(DB_PATH) as db:
-        db.row_factory = aiosqlite.Row
-        async with db.execute(
-            f"""
-            SELECT {RAID_COLUMNS} FROM signups
-            WHERE cleanup_pending = 0 AND (
-                raid_role_id = ? OR raid_role_name = ?
-                OR ((raid_role_name IS NULL OR raid_role_name = '') AND ? = ?)
-            )
-            """,
-            (role_id, role_name, role_name, DEFAULT_RAID_ROLE_NAME),
-        ) as cursor:
-            return [raid_from_row(row) for row in await cursor.fetchall()]
+    return await fetch_raids(
+        """
+        cleanup_pending = 0 AND (
+            raid_role_id = ? OR raid_role_name = ?
+            OR ((raid_role_name IS NULL OR raid_role_name = '') AND ? = ?)
+        )
+        """,
+        (role_id, role_name, role_name, DEFAULT_RAID_ROLE_NAME),
+    )
 
 
 async def fetch_scheduled_raids(now: int):
-    async with aiosqlite.connect(DB_PATH) as db:
-        db.row_factory = aiosqlite.Row
-        async with db.execute(
-            f"SELECT {RAID_COLUMNS} FROM signups WHERE cleanup_pending = 1 OR scheduled_at <= ?",
-            (now + REMINDER_WINDOWS[0][0] + REMINDER_SELECTION_GRACE_SECONDS,),
-        ) as cursor:
-            return [raid_from_row(row) for row in await cursor.fetchall()]
+    return await fetch_raids(
+        "cleanup_pending = 1 OR scheduled_at <= ?",
+        (now + REMINDER_WINDOWS[0][0] + REMINDER_SELECTION_GRACE_SECONDS,),
+    )
 
 
 async def save_raid_state(raid: dict):
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with connect_db() as db:
         cursor = await db.execute(
             """
             UPDATE signups
@@ -1091,7 +1079,7 @@ async def save_raid_state(raid: dict):
 
 
 async def insert_raid(raid: dict) -> None:
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with connect_db() as db:
         await db.execute(
             """
             INSERT INTO signups (
@@ -1136,7 +1124,7 @@ async def insert_raid(raid: dict) -> None:
 
 async def save_reminder_state(raid: dict):
     """Save scheduler fields without overwriting newer roster selections."""
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with connect_db() as db:
         await db.execute(
             """
             UPDATE signups
@@ -1154,7 +1142,7 @@ async def save_reminder_state(raid: dict):
 
 
 async def delete_raid_row(signup_message_id: int):
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with connect_db() as db:
         await db.execute("DELETE FROM signups WHERE signup_message_id = ?", (signup_message_id,))
         await db.commit()
     stop_raid_views(signup_message_id)
@@ -1167,7 +1155,7 @@ def stop_raid_views(signup_message_id: int):
 
 
 async def mark_raid_cleanup_pending(raid: dict):
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with connect_db() as db:
         await db.execute(
             "UPDATE signups SET cleanup_pending = 1, locked = 1 WHERE signup_message_id = ?",
             (raid["signup_message_id"],),
@@ -1196,7 +1184,7 @@ async def defer_raid_cleanup(raid: dict, now: int) -> None:
         return
     attempts = raid.get("cleanup_attempts", 0) + 1
     retry_at = now + retry_delay(attempts)
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with connect_db() as db:
         await db.execute(
             """
             UPDATE signups SET cleanup_attempts = ?, cleanup_retry_at = ?, cleanup_failing_since = ?
@@ -1211,7 +1199,7 @@ async def defer_raid_cleanup(raid: dict, now: int) -> None:
 
 
 async def backfill_raid_guilds():
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with connect_db() as db:
         async with db.execute(
             "SELECT signup_message_id, channel_id FROM signups WHERE guild_id IS NULL",
         ) as cursor:
@@ -1537,7 +1525,7 @@ async def repair_raid_messages(channel, raid: dict, *, repost: bool = False) -> 
     message = await channel.send(embed=roster_embed(raid))
     async with get_raid_lock(message.id):
         try:
-            async with aiosqlite.connect(DB_PATH) as db:
+            async with connect_db() as db:
                 cursor = await db.execute(
                     "UPDATE signups SET signup_message_id = ? WHERE signup_message_id = ? AND cleanup_pending = 0",
                     (message.id, old_id),
@@ -1580,7 +1568,7 @@ async def fetch_raid_channel(raid: dict, *, raise_not_found: bool = False):
 
     guild = getattr(channel, "guild", None)
     if guild is not None and not raid.get("guild_id"):
-        async with aiosqlite.connect(DB_PATH) as db:
+        async with connect_db() as db:
             await db.execute(
                 "UPDATE signups SET guild_id = ? WHERE signup_message_id = ? AND guild_id IS NULL",
                 (guild.id, raid["signup_message_id"]),
