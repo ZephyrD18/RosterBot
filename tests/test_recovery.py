@@ -27,7 +27,7 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.directory.cleanup()
 
     async def test_bump_rechecks_pending_cleanup_after_resolving(self):
-        async def resolve(*_):
+        async def resolve(*_, **__):
             snapshot = await bot.fetch_signup(123)
             await bot.mark_raid_cleanup_pending(snapshot.copy())
             return snapshot, None

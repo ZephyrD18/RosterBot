@@ -318,11 +318,16 @@ def is_valid_user_id(user_id) -> bool:
     return type(user_id) is int and 0 < user_id < 2**64
 
 
+def raid_is_closed(raid: dict | None) -> bool:
+    """True for a deleted roster or one whose posts are gone while role cleanup is pending."""
+    return not raid or bool(raid.get("cleanup_pending"))
+
+
 def is_recruiting(raid: dict) -> bool:
     return (
         any(role_key not in raid["signups"] for role_key in ROLE_LABELS)
         and not raid.get("locked")
-        and not raid.get("cleanup_pending")
+        and not raid_is_closed(raid)
     )
 
 
@@ -400,6 +405,10 @@ def chunk_text_lines(text: str, max_length: int = 1900) -> list[str]:
 def signed_player_mentions(signups: dict) -> str:
     mentions = [player_text(player) for player in signups.values()]
     return " ".join(mentions) if mentions else "No one is signed up yet."
+
+
+def with_warnings(message: str, warnings: list[str]) -> str:
+    return "\n".join([message, *dict.fromkeys(warnings)])
 
 
 # --- Discord roles and permissions ---
@@ -509,7 +518,7 @@ def bot_left_guild(guild_id: int | None) -> bool:
 
 async def member_needs_raid_role(guild, user_id: int, role, *, excluding: int | None = None) -> bool | None:
     for raid in await fetch_raids_for_role(role.id, role.name):
-        if raid["signup_message_id"] == excluding or raid.get("cleanup_pending"):
+        if raid["signup_message_id"] == excluding or raid_is_closed(raid):
             continue
         if not user_is_signed_up(raid, user_id):
             continue
@@ -777,8 +786,9 @@ def reminder_text(raid: dict, kind: str, now: int, *, standby_players: list[dict
         lines.extend(("There are still slots open to join!", f"Open: {', '.join(missing_role_labels(raid['signups']))}"))
     if standby_players:
         lines.append(" ".join(f"<@{player['user_id']}>" for player in standby_players) + " — snag a role!")
-    if recruiting and raid.get("guild_id") and raid.get("channel_id"):
-        lines.append(f"Choose a role and job: https://discord.com/channels/{raid['guild_id']}/{raid['channel_id']}/{raid['signup_message_id']}")
+    link = raid_link(raid)
+    if recruiting and link:
+        lines.append(f"Choose a role and job: {link}")
     return "\n".join(lines)
 
 
@@ -1334,6 +1344,16 @@ def parse_raid_datetime(date_text: str, time_text: str) -> int:
     return int(scheduled_datetime.timestamp())
 
 
+def parse_future_raid_time(date_text: str, time_text: str) -> int:
+    scheduled_at = parse_raid_datetime(date_text, time_text)
+    current_time = now()
+    if scheduled_at <= current_time:
+        raise ValueError("Choose a future raid date and time in Pacific Time (PT). Dates without a year use the current year; include the year for a later year.")
+    if scheduled_at > current_time + MAX_SCHEDULE_AHEAD_SECONDS:
+        raise ValueError(DISTANT_SCHEDULE_ERROR)
+    return scheduled_at
+
+
 def schedule_text(raid: dict, *, countdown: bool = True) -> str:
     meeting_text = f"\n**Meeting Server:** {raid['meeting_server']}" if raid.get("meeting_server") else ""
     if raid.get("scheduled_at"):
@@ -1356,6 +1376,14 @@ def choose_reminder_offset(scheduled_at: int, now: int | None = None) -> int | N
 def raid_title(raid: dict) -> str:
     group = f" [{raid['group_name']}]" if raid.get("group_name") else ""
     return f"{raid['raid_name']}{group}"
+
+
+def raid_link(raid: dict, guild_id: int | None = None) -> str | None:
+    """Jump URL for the signup post; guild_id stands in for rosters saved without one."""
+    guild_id = raid.get("guild_id") or guild_id
+    if not guild_id or not raid.get("channel_id"):
+        return None
+    return f"https://discord.com/channels/{guild_id}/{raid['channel_id']}/{raid['signup_message_id']}"
 
 
 def default_setup_message(raid_name: str) -> str:
@@ -1472,12 +1500,11 @@ async def repair_raid_announcement(channel, raid: dict) -> list[str]:
     announcement_id = raid.get("announcement_message_id")
     if not announcement_id:
         return []
-    guild_id = raid.get("guild_id") or getattr(getattr(channel, "guild", None), "id", None)
-    if not guild_id:
+    jump_url = raid_link(raid, getattr(getattr(channel, "guild", None), "id", None))
+    if not jump_url:
         return ["I could not identify the server to update the announcement link."]
     prefix = f"<@&{raid['notify_role_id']}> " if raid.get("notify_role_id") else ""
     text = raid.get("setup_message") or default_setup_message(raid["raid_name"])
-    jump_url = f"https://discord.com/channels/{guild_id}/{raid['channel_id']}/{raid['signup_message_id']}"
     content = f"{prefix}{text}\n\nRole signup: {jump_url}"
     try:
         await channel.get_partial_message(announcement_id).edit(
@@ -1658,10 +1685,55 @@ async def resolve_raid_for_command(
     if raid.get("channel_id") != interaction.channel_id:
         return None, "That signup belongs to a different channel."
 
-    if raid.get("cleanup_pending") and not allow_cleanup_pending:
+    if raid_is_closed(raid) and not allow_cleanup_pending:
         return None, "That raid's posts were deleted and role cleanup is pending. It will retry automatically; use a deletion command with its signup ID to retry now."
 
     return raid, None
+
+
+async def begin_command(
+    interaction: discord.Interaction,
+    signup_message_id: str | None,
+    *,
+    manager: bool = True,
+    allow_cleanup_pending: bool = False,
+) -> dict | None:
+    """Defer the reply, check Manage Messages, and find the roster; on failure, say why and return None."""
+    await interaction.response.defer(ephemeral=True, thinking=True)
+    if manager:
+        allowed, error = require_roster_manager(interaction)
+        if not allowed:
+            await interaction.followup.send(error, ephemeral=True)
+            return None
+
+    raid, error = await resolve_raid_for_command(
+        interaction, signup_message_id, allow_cleanup_pending=allow_cleanup_pending,
+    )
+    if error:
+        await interaction.followup.send(error, ephemeral=True)
+        return None
+    return raid
+
+
+async def reload_raid(
+    interaction: discord.Interaction,
+    signup_message_id: int,
+    *,
+    missing: str,
+    closed: str | None = None,
+) -> dict | None:
+    """Re-read the roster under the caller's lock.
+
+    Replies with `missing` when the roster is gone, and with `closed` (or `missing`) when it is closed.
+    """
+    raid = await fetch_signup(signup_message_id)
+    if not raid:
+        await interaction.followup.send(missing, ephemeral=True)
+        return None
+    if raid_is_closed(raid):
+        await interaction.followup.send(closed or missing, ephemeral=True)
+        return None
+    return raid
 
 
 def reset_roster_state(raid: dict) -> None:
@@ -1676,7 +1748,7 @@ async def delete_raid_for_command(interaction: discord.Interaction, raid: dict) 
         if not current_raid:
             return False, ["That roster was already deleted."]
 
-        if not current_raid.get("cleanup_pending"):
+        if not raid_is_closed(current_raid):
             if not await delete_raid_messages(interaction.channel, current_raid):
                 return False, ["I could not delete every bot post, so the saved roster was kept for another attempt."]
             await mark_raid_cleanup_pending(current_raid)
@@ -1719,12 +1791,7 @@ async def create_raid(
         meeting_server = clean_short_text(meeting_server, "Meeting server", 100)
         if raid_name is None:
             raise ValueError("Raid name cannot be blank.")
-        scheduled_at = parse_raid_datetime(date, time)
-        current_time = now()
-        if scheduled_at <= current_time:
-            raise ValueError("Choose a future raid date and time in Pacific Time (PT). Dates without a year use the current year; include the year for a later year.")
-        if scheduled_at > current_time + MAX_SCHEDULE_AHEAD_SECONDS:
-            raise ValueError(DISTANT_SCHEDULE_ERROR)
+        scheduled_at = parse_future_raid_time(date, time)
     except ValueError as exc:
         await interaction.followup.send(str(exc), ephemeral=True)
         return
@@ -1869,7 +1936,7 @@ class JobChoiceView(ErrorHandledView):
         await interaction.response.defer(ephemeral=True, thinking=False)
         async with get_raid_lock(self.signup_message_id):
             raid = await fetch_signup(self.signup_message_id)
-            if not raid or raid.get("cleanup_pending"):
+            if raid_is_closed(raid):
                 await interaction.followup.send("This raid is no longer accepting job changes.", ephemeral=True)
                 return
             if raid["locked"]:
@@ -1933,7 +2000,7 @@ class MountNeedView(ErrorHandledView):
                 await interaction.followup.send("I could not find this raid signup anymore.", ephemeral=True)
                 return
 
-            if raid.get("cleanup_pending"):
+            if raid_is_closed(raid):
                 await interaction.followup.send("This raid is completed or awaiting cleanup.", ephemeral=True)
                 return
 
@@ -2043,7 +2110,7 @@ class StandbyRoleView(ErrorHandledView):
         raid = await fetch_signup(self.signup_message_id)
         if not raid:
             await interaction.followup.send("I could not find this raid signup anymore.", ephemeral=True)
-        elif raid.get("cleanup_pending"):
+        elif raid_is_closed(raid):
             await interaction.followup.send("This raid is closed.", ephemeral=True)
         elif raid["locked"]:
             await interaction.followup.send("This roster is locked.", ephemeral=True)
@@ -2141,7 +2208,7 @@ class RaidSignupView(ErrorHandledView):
         self.add_mount_button()
         self.add_job_button(raid)
         self.add_ready_button(raid)
-        if raid.get("cleanup_pending"):
+        if raid_is_closed(raid):
             for item in self.children:
                 item.disabled = True
 
@@ -2204,7 +2271,7 @@ class RaidSignupView(ErrorHandledView):
     async def job_callback(self, interaction: discord.Interaction):
         await interaction.response.defer(ephemeral=True, thinking=True)
         raid = await fetch_signup(self.signup_message_id)
-        if not raid or raid.get("cleanup_pending"):
+        if raid_is_closed(raid):
             await interaction.followup.send("This raid is completed or unavailable.", ephemeral=True)
             return
         if raid["locked"]:
@@ -2232,7 +2299,7 @@ class RaidSignupView(ErrorHandledView):
     async def ready_callback(self, interaction: discord.Interaction):
         await interaction.response.defer(ephemeral=True, thinking=True)
         raid = await fetch_signup(self.signup_message_id)
-        if not raid or raid.get("cleanup_pending"):
+        if raid_is_closed(raid):
             await interaction.followup.send("This raid is completed or unavailable.", ephemeral=True)
             return
         if not raid.get("ready_check_started_at") or not user_is_signed_up(raid, interaction.user.id):
@@ -2250,7 +2317,7 @@ class RaidSignupView(ErrorHandledView):
             await interaction.followup.send("I could not find this raid signup anymore.", ephemeral=True)
             return
 
-        if raid.get("cleanup_pending"):
+        if raid_is_closed(raid):
             await interaction.followup.send("This raid is completed or awaiting cleanup.", ephemeral=True)
             return
 
@@ -2283,7 +2350,7 @@ class RaidSignupView(ErrorHandledView):
                 await interaction.followup.send("This roster is locked.", ephemeral=True)
                 return
 
-            if raid.get("cleanup_pending"):
+            if raid_is_closed(raid):
                 await interaction.followup.send("This raid is completed or awaiting cleanup.", ephemeral=True)
                 return
 
@@ -2353,7 +2420,7 @@ class RaidSignupView(ErrorHandledView):
             await interaction.followup.send("This roster is locked.", ephemeral=True)
             return
 
-        if raid.get("cleanup_pending"):
+        if raid_is_closed(raid):
             await interaction.followup.send("This raid is completed or awaiting cleanup.", ephemeral=True)
             return
 
@@ -2506,32 +2573,21 @@ async def raidpreset(
 @app_commands.default_permissions(manage_messages=True)
 @app_commands.describe(signup_message_id="Optional signup message ID. Leave blank for newest signup in this channel.")
 async def lockroster(interaction: discord.Interaction, signup_message_id: str | None = None):
-    await interaction.response.defer(ephemeral=True, thinking=True)
-    allowed, error = require_roster_manager(interaction)
-    if not allowed:
-        await interaction.followup.send(error, ephemeral=True)
-        return
-
-    raid, error = await resolve_raid_for_command(interaction, signup_message_id)
-    if error:
-        await interaction.followup.send(error, ephemeral=True)
+    raid = await begin_command(interaction, signup_message_id)
+    if raid is None:
         return
 
     async with get_raid_lock(raid["signup_message_id"]):
-        raid = await fetch_signup(raid["signup_message_id"])
-        if not raid:
-            await interaction.followup.send("That roster was already deleted.", ephemeral=True)
-            return
-        if raid.get("cleanup_pending"):
-            await interaction.followup.send("Completed rosters cannot be changed.", ephemeral=True)
+        raid = await reload_raid(
+            interaction, raid["signup_message_id"],
+            missing="That roster was already deleted.", closed="Completed rosters cannot be changed.",
+        )
+        if raid is None:
             return
         raid["locked"] = True
         await save_raid_state(raid)
-        refreshed = await update_raid_messages(interaction.channel, raid)
-    message = f"Locked **{raid_title(raid)}**."
-    if not refreshed:
-        message += f"\n{ROSTER_REFRESH_WARNING}"
-    await interaction.followup.send(message, ephemeral=True)
+        warnings = [] if await update_raid_messages(interaction.channel, raid) else [ROSTER_REFRESH_WARNING]
+    await interaction.followup.send(with_warnings(f"Locked **{raid_title(raid)}**.", warnings), ephemeral=True)
 
 
 @tree.command(name="unlockroster", description="Unlock a roster so players can change roles again")
@@ -2539,42 +2595,29 @@ async def lockroster(interaction: discord.Interaction, signup_message_id: str | 
 @app_commands.default_permissions(manage_messages=True)
 @app_commands.describe(signup_message_id="Optional signup message ID. Leave blank for newest signup in this channel.")
 async def unlockroster(interaction: discord.Interaction, signup_message_id: str | None = None):
-    await interaction.response.defer(ephemeral=True, thinking=True)
-    allowed, error = require_roster_manager(interaction)
-    if not allowed:
-        await interaction.followup.send(error, ephemeral=True)
-        return
-
-    raid, error = await resolve_raid_for_command(interaction, signup_message_id)
-    if error:
-        await interaction.followup.send(error, ephemeral=True)
+    raid = await begin_command(interaction, signup_message_id)
+    if raid is None:
         return
 
     async with get_raid_lock(raid["signup_message_id"]):
-        raid = await fetch_signup(raid["signup_message_id"])
-        if not raid:
-            await interaction.followup.send("That roster was already deleted.", ephemeral=True)
-            return
-        if raid.get("cleanup_pending"):
-            await interaction.followup.send("Completed rosters cannot be reopened.", ephemeral=True)
+        raid = await reload_raid(
+            interaction, raid["signup_message_id"],
+            missing="That roster was already deleted.", closed="Completed rosters cannot be reopened.",
+        )
+        if raid is None:
             return
         raid["locked"] = False
         await save_raid_state(raid)
-        refreshed = await update_raid_messages(interaction.channel, raid)
-    message = f"Unlocked **{raid_title(raid)}**."
-    if not refreshed:
-        message += f"\n{ROSTER_REFRESH_WARNING}"
-    await interaction.followup.send(message, ephemeral=True)
+        warnings = [] if await update_raid_messages(interaction.channel, raid) else [ROSTER_REFRESH_WARNING]
+    await interaction.followup.send(with_warnings(f"Unlocked **{raid_title(raid)}**.", warnings), ephemeral=True)
 
 
 @tree.command(name="missingroles", description="Show open roles for a roster")
 @app_commands.guild_only()
 @app_commands.describe(signup_message_id="Optional signup message ID. Leave blank for newest signup in this channel.")
 async def missingroles(interaction: discord.Interaction, signup_message_id: str | None = None):
-    await interaction.response.defer(ephemeral=True, thinking=True)
-    raid, error = await resolve_raid_for_command(interaction, signup_message_id)
-    if error:
-        await interaction.followup.send(error, ephemeral=True)
+    raid = await begin_command(interaction, signup_message_id, manager=False)
+    if raid is None:
         return
 
     missing = missing_role_labels(raid["signups"])
@@ -2589,21 +2632,15 @@ async def missingroles(interaction: discord.Interaction, signup_message_id: str 
 @app_commands.default_permissions(manage_messages=True)
 @app_commands.describe(signup_message_id="Optional signup message ID. Leave blank for newest signup in this channel.")
 async def remindraid(interaction: discord.Interaction, signup_message_id: str | None = None):
-    await interaction.response.defer(ephemeral=True, thinking=True)
-    allowed, error = require_roster_manager(interaction)
-    if not allowed:
-        await interaction.followup.send(error, ephemeral=True)
-        return
-
-    raid, error = await resolve_raid_for_command(interaction, signup_message_id)
-    if error:
-        await interaction.followup.send(error, ephemeral=True)
+    raid = await begin_command(interaction, signup_message_id)
+    if raid is None:
         return
 
     async with get_raid_lock(raid["signup_message_id"]):
-        raid = await fetch_signup(raid["signup_message_id"])
-        if not raid or raid.get("cleanup_pending"):
-            await interaction.followup.send("Completed or deleted raids cannot send reminders.", ephemeral=True)
+        raid = await reload_raid(
+            interaction, raid["signup_message_id"], missing="Completed or deleted raids cannot send reminders.",
+        )
+        if raid is None:
             return
         try:
             await send_reminder(interaction.channel, raid, "manual")
@@ -2621,10 +2658,8 @@ async def remindraid(interaction: discord.Interaction, signup_message_id: str | 
 @app_commands.guild_only()
 @app_commands.describe(signup_message_id="Optional signup message ID. Leave blank for newest signup in this channel.")
 async def roster(interaction: discord.Interaction, signup_message_id: str | None = None):
-    await interaction.response.defer(ephemeral=True, thinking=True)
-    raid, error = await resolve_raid_for_command(interaction, signup_message_id)
-    if error:
-        await interaction.followup.send(error, ephemeral=True)
+    raid = await begin_command(interaction, signup_message_id, manager=False)
+    if raid is None:
         return
 
     for chunk in chunk_text_lines(roster_export_text(raid)):
@@ -2643,15 +2678,8 @@ async def raidrole(
     role: discord.Role,
     signup_message_id: str | None = None,
 ):
-    await interaction.response.defer(ephemeral=True, thinking=True)
-    allowed, error = require_roster_manager(interaction)
-    if not allowed:
-        await interaction.followup.send(error, ephemeral=True)
-        return
-
-    raid, error = await resolve_raid_for_command(interaction, signup_message_id)
-    if error:
-        await interaction.followup.send(error, ephemeral=True)
+    raid = await begin_command(interaction, signup_message_id)
+    if raid is None:
         return
 
     if not interaction.user.guild_permissions.manage_roles:
@@ -2675,13 +2703,11 @@ async def raidrole(
         return
 
     async with get_raid_lock(raid["signup_message_id"]):
-        raid = await fetch_signup(raid["signup_message_id"])
-        if not raid:
-            await interaction.followup.send("That roster was already deleted.", ephemeral=True)
-            return
-
-        if raid.get("cleanup_pending"):
-            await interaction.followup.send("Completed rosters cannot change signup roles.", ephemeral=True)
+        raid = await reload_raid(
+            interaction, raid["signup_message_id"],
+            missing="That roster was already deleted.", closed="Completed rosters cannot change signup roles.",
+        )
+        if raid is None:
             return
         warnings = []
         old_role = raid_role_for_guild(interaction.guild, raid)
@@ -2698,29 +2724,24 @@ async def raidrole(
                 logger.exception("Could not fetch guild member %s for raid role change", player.get("user_id"))
                 if player.get("user_id"):
                     await queue_role_change(interaction.guild, player["user_id"], role, old_role, raid)
-                warning = "I could not check one or more saved players, so their raid roles may still need updating."
-                if warning not in warnings:
-                    warnings.append(warning)
+                warnings.append("I could not check one or more saved players, so their raid roles may still need updating.")
                 continue
             if member:
                 warning = await add_raid_role(member, raid)
-                if warning and warning not in warnings:
-                    warnings.append(warning)
                 if warning:
+                    warnings.append(warning)
                     await queue_role_change(interaction.guild, member.id, role, old_role, raid)
                 if warning is None and old_role and old_role.id != role.id:
                     warning = await remove_raid_role(member, old_role_raid)
-                    if warning and warning not in warnings:
+                    if warning:
                         warnings.append(warning)
 
         if not await update_raid_messages(interaction.channel, raid):
             warnings.append(ROSTER_REFRESH_WARNING)
 
-    message = f"Raid role set to {role.mention} for **{raid_title(raid)}**."
-    if warnings:
-        message += "\n" + "\n".join(warnings)
-
-    await interaction.followup.send(message, ephemeral=True)
+    await interaction.followup.send(
+        with_warnings(f"Raid role set to {role.mention} for **{raid_title(raid)}**.", warnings), ephemeral=True,
+    )
 
 
 @tree.command(name="repairraid", description="Repair raid posts and retry saved role updates")
@@ -2728,19 +2749,14 @@ async def raidrole(
 @app_commands.default_permissions(manage_messages=True)
 @app_commands.describe(signup_message_id="Optional signup message ID. Leave blank for newest signup in this channel.")
 async def repairraid(interaction: discord.Interaction, signup_message_id: str | None = None):
-    await interaction.response.defer(ephemeral=True, thinking=True)
-    allowed, error = require_roster_manager(interaction)
-    if not allowed:
-        await interaction.followup.send(error, ephemeral=True)
-        return
-    raid, error = await resolve_raid_for_command(interaction, signup_message_id)
-    if error:
-        await interaction.followup.send(error, ephemeral=True)
+    raid = await begin_command(interaction, signup_message_id)
+    if raid is None:
         return
     async with get_raid_lock(raid["signup_message_id"]):
-        raid = await fetch_signup(raid["signup_message_id"])
-        if not raid or raid.get("cleanup_pending"):
-            await interaction.followup.send("That raid was deleted or is awaiting deletion cleanup.", ephemeral=True)
+        raid = await reload_raid(
+            interaction, raid["signup_message_id"], missing="That raid was deleted or is awaiting deletion cleanup.",
+        )
+        if raid is None:
             return
         warnings = await repair_raid_messages(interaction.channel, raid)
         role = raid_role_for_guild(interaction.guild, raid)
@@ -2764,7 +2780,7 @@ async def repairraid(interaction: discord.Interaction, signup_message_id: str | 
         warnings.extend(await retry_pending_role_updates(interaction.guild.id))
     message = f"Checked posts and roles for **{raid_title(raid)}**."
     if warnings:
-        message += "\n" + "\n".join(dict.fromkeys(warnings))
+        message = with_warnings(message, warnings)
     else:
         message += " Repairs are complete."
     await interaction.followup.send(message, ephemeral=True)
@@ -2775,33 +2791,22 @@ async def repairraid(interaction: discord.Interaction, signup_message_id: str | 
 @app_commands.default_permissions(manage_messages=True)
 @app_commands.describe(signup_message_id="Optional signup message ID. Leave blank for newest signup in this channel.")
 async def bumproster(interaction: discord.Interaction, signup_message_id: str | None = None):
-    await interaction.response.defer(ephemeral=True, thinking=True)
-    allowed, error = require_roster_manager(interaction)
-    if not allowed:
-        await interaction.followup.send(error, ephemeral=True)
-        return
-
-    raid, error = await resolve_raid_for_command(interaction, signup_message_id)
-    if error:
-        await interaction.followup.send(error, ephemeral=True)
+    raid = await begin_command(interaction, signup_message_id)
+    if raid is None:
         return
 
     async with get_raid_lock(raid["signup_message_id"]):
-        raid = await fetch_signup(raid["signup_message_id"])
-        if not raid:
-            await interaction.followup.send("That roster was already deleted.", ephemeral=True)
-            return
-
-        if raid.get("cleanup_pending"):
-            await interaction.followup.send("This raid is being deleted; role cleanup is pending.", ephemeral=True)
+        raid = await reload_raid(
+            interaction, raid["signup_message_id"],
+            missing="That roster was already deleted.", closed="This raid is being deleted; role cleanup is pending.",
+        )
+        if raid is None:
             return
 
         warnings = await repair_raid_messages(interaction.channel, raid, repost=True)
 
     message = f"Bumped **{raid_title(raid)}**. New signup message ID: `{raid['signup_message_id']}`."
-    if warnings:
-        message += "\n" + "\n".join(warnings)
-    await interaction.followup.send(message, ephemeral=True)
+    await interaction.followup.send(with_warnings(message, warnings), ephemeral=True)
 
 
 @tree.command(name="clearroster", description="Clear a raid roster and remove assigned raid roles")
@@ -2809,25 +2814,17 @@ async def bumproster(interaction: discord.Interaction, signup_message_id: str | 
 @app_commands.default_permissions(manage_messages=True)
 @app_commands.describe(signup_message_id="Optional signup message ID. Leave blank for newest signup in this channel.")
 async def clearroster(interaction: discord.Interaction, signup_message_id: str | None = None):
-    await interaction.response.defer(ephemeral=True, thinking=True)
-    allowed, error = require_roster_manager(interaction)
-    if not allowed:
-        await interaction.followup.send(error, ephemeral=True)
-        return
-
-    raid, error = await resolve_raid_for_command(interaction, signup_message_id)
-    if error:
-        await interaction.followup.send(error, ephemeral=True)
+    raid = await begin_command(interaction, signup_message_id)
+    if raid is None:
         return
 
     async with get_raid_lock(raid["signup_message_id"]):
-        raid = await fetch_signup(raid["signup_message_id"])
-        if not raid:
-            await interaction.followup.send("That roster was already deleted.", ephemeral=True)
-            return
-
-        if raid.get("cleanup_pending"):
-            await interaction.followup.send("Completed rosters cannot be cleared. Use a deletion command to remove one.", ephemeral=True)
+        raid = await reload_raid(
+            interaction, raid["signup_message_id"],
+            missing="That roster was already deleted.",
+            closed="Completed rosters cannot be cleared. Use a deletion command to remove one.",
+        )
+        if raid is None:
             return
         signed_players = list(raid["signups"].values())
         reset_roster_state(raid)
@@ -2837,35 +2834,23 @@ async def clearroster(interaction: discord.Interaction, signup_message_id: str |
         warnings = []
         for player in signed_players:
             warning = await remove_raid_role_from_player(interaction.guild, raid, player)
-            if warning and warning not in warnings:
+            if warning:
                 warnings.append(warning)
 
         if not await update_raid_messages(interaction.channel, raid):
             warnings.append(ROSTER_REFRESH_WARNING)
 
-    message = f"Cleared **{raid_title(raid)}**."
-    if warnings:
-        message += "\n" + "\n".join(warnings)
-    await interaction.followup.send(message, ephemeral=True)
+    await interaction.followup.send(with_warnings(f"Cleared **{raid_title(raid)}**.", warnings), ephemeral=True)
 
 
 async def delete_raid_command(interaction: discord.Interaction, signup_message_id: str | None):
-    await interaction.response.defer(ephemeral=True, thinking=True)
-    allowed, error = require_roster_manager(interaction)
-    if not allowed:
-        await interaction.followup.send(error, ephemeral=True)
-        return
-
-    raid, error = await resolve_raid_for_command(interaction, signup_message_id, allow_cleanup_pending=True)
-    if error:
-        await interaction.followup.send(error, ephemeral=True)
+    raid = await begin_command(interaction, signup_message_id, allow_cleanup_pending=True)
+    if raid is None:
         return
 
     deleted, warnings = await delete_raid_for_command(interaction, raid)
     message = f"Deleted **{raid_title(raid)}**." if deleted else f"Could not fully delete **{raid_title(raid)}**."
-    if warnings:
-        message += "\n" + "\n".join(warnings)
-    await interaction.followup.send(message, ephemeral=True)
+    await interaction.followup.send(with_warnings(message, warnings), ephemeral=True)
 
 
 @tree.command(name="deleteroster", description="Clear a roster, remove raid roles, and delete bot posts")
@@ -3069,7 +3054,7 @@ class ReadyCheckView(ErrorHandledView):
             return
         async with get_raid_lock(self.signup_message_id):
             raid = await fetch_signup(self.signup_message_id)
-            if not raid or raid.get("cleanup_pending"):
+            if raid_is_closed(raid):
                 await interaction.followup.send("This raid is no longer accepting ready-check answers.", ephemeral=True)
                 return
             if raid.get("ready_check_started_at") != self.generation:
@@ -3095,7 +3080,7 @@ async def start_ready_check(interaction: discord.Interaction, raid: dict) -> lis
         player["ready_status"] = None
     await save_raid_state(raid)
     warnings = []
-    roster_url = f"https://discord.com/channels/{interaction.guild.id}/{raid['channel_id']}/{raid['signup_message_id']}"
+    roster_url = raid_link(raid, interaction.guild.id)
     try:
         await interaction.channel.send(
             f"Ready check for **{raid_title(raid)}**. {signed_player_mentions(raid['signups'])}\n"
@@ -3130,10 +3115,8 @@ async def editraid(
     meeting_server: str | None = None,
     group: str | None = None,
 ):
-    await interaction.response.defer(ephemeral=True, thinking=True)
-    allowed, error = require_roster_manager(interaction)
-    if not allowed:
-        await interaction.followup.send(error, ephemeral=True)
+    raid = await begin_command(interaction, signup_message_id)
+    if raid is None:
         return
     if all(value is None for value in (raid_name, date, time, meeting_server, group)):
         await interaction.followup.send("Choose at least one field to update.", ephemeral=True)
@@ -3141,14 +3124,9 @@ async def editraid(
     if (date is None) != (time is None):
         await interaction.followup.send("Provide both date and time when changing the schedule. Both use Pacific Time.", ephemeral=True)
         return
-    raid, error = await resolve_raid_for_command(interaction, signup_message_id)
-    if error:
-        await interaction.followup.send(error, ephemeral=True)
-        return
     async with get_raid_lock(raid["signup_message_id"]):
-        raid = await fetch_signup(raid["signup_message_id"])
-        if not raid or raid.get("cleanup_pending"):
-            await interaction.followup.send("Only an active raid can be edited.", ephemeral=True)
+        raid = await reload_raid(interaction, raid["signup_message_id"], missing="Only an active raid can be edited.")
+        if raid is None:
             return
         try:
             changes = {}
@@ -3162,12 +3140,7 @@ async def editraid(
             if group is not None:
                 changes["group_name"] = clean_short_text(None if group.strip() == "-" else group, "Group name", 50)
             if date is not None:
-                scheduled_at = parse_raid_datetime(date, time)
-                current_time = now()
-                if scheduled_at <= current_time:
-                    raise ValueError("Choose a future raid date and time in Pacific Time.")
-                if scheduled_at > current_time + MAX_SCHEDULE_AHEAD_SECONDS:
-                    raise ValueError(DISTANT_SCHEDULE_ERROR)
+                scheduled_at = parse_future_raid_time(date, time)
                 changes.update(date=date.strip(), time=time.strip(), scheduled_at=scheduled_at)
         except ValueError as exc:
             await interaction.followup.send(str(exc), ephemeral=True)
@@ -3201,9 +3174,7 @@ async def editraid(
         if not await update_raid_messages(interaction.channel, raid):
             warnings.append(ROSTER_REFRESH_WARNING)
     message = f"Updated **{raid_title(raid)}** without changing its signups."
-    if warnings:
-        message += "\n" + "\n".join(warnings)
-    await interaction.followup.send(message, ephemeral=True)
+    await interaction.followup.send(with_warnings(message, warnings), ephemeral=True)
 
 
 @tree.command(name="readycheck", description="Ask this raid's signed players whether they are ready")
@@ -3211,28 +3182,19 @@ async def editraid(
 @app_commands.default_permissions(manage_messages=True)
 @app_commands.describe(signup_message_id="Optional signup message ID. Leave blank for newest signup in this channel.")
 async def readycheck(interaction: discord.Interaction, signup_message_id: str | None = None):
-    await interaction.response.defer(ephemeral=True, thinking=True)
-    allowed, error = require_roster_manager(interaction)
-    if not allowed:
-        await interaction.followup.send(error, ephemeral=True)
-        return
-    raid, error = await resolve_raid_for_command(interaction, signup_message_id)
-    if error:
-        await interaction.followup.send(error, ephemeral=True)
+    raid = await begin_command(interaction, signup_message_id)
+    if raid is None:
         return
     async with get_raid_lock(raid["signup_message_id"]):
-        raid = await fetch_signup(raid["signup_message_id"])
-        if not raid or raid.get("cleanup_pending"):
-            await interaction.followup.send("Only an active raid can start a ready check.", ephemeral=True)
+        raid = await reload_raid(interaction, raid["signup_message_id"], missing="Only an active raid can start a ready check.")
+        if raid is None:
             return
         if not raid["signups"]:
             await interaction.followup.send("There are no signed players to ready-check yet.", ephemeral=True)
             return
         warnings = await start_ready_check(interaction, raid)
     message = "Ready check started. Players can update their answer from the roster."
-    if warnings:
-        message += "\n" + "\n".join(warnings)
-    await interaction.followup.send(message, ephemeral=True)
+    await interaction.followup.send(with_warnings(message, warnings), ephemeral=True)
 
 
 # --- Reminders and cleanup ---
@@ -3269,7 +3231,7 @@ async def send_reminder(channel, raid: dict, kind: str, *, deadline: int | None 
 
 def reminder_work_due(raid: dict, now: int) -> bool:
     scheduled_at = raid.get("scheduled_at")
-    if raid.get("cleanup_pending") or (scheduled_at is not None and now >= scheduled_at + RAID_CLEANUP_SECONDS):
+    if raid_is_closed(raid) or (scheduled_at is not None and now >= scheduled_at + RAID_CLEANUP_SECONDS):
         return now >= (raid.get("cleanup_retry_at") or 0)
     if scheduled_at is None:
         return False
@@ -3291,7 +3253,7 @@ async def send_due_reminders():
                      if raid.get("scheduled_at") is not None and raid["scheduled_at"] > current_time]
     # Reminders have deadlines; cleanup and start-time deletions can wait behind them.
     snapshots.sort(key=lambda raid: (
-        bool(raid.get("cleanup_pending")) or (raid.get("scheduled_at") or 0) <= current_time,
+        raid_is_closed(raid) or (raid.get("scheduled_at") or 0) <= current_time,
         raid.get("scheduled_at") or 0,
     ))
     for snapshot in snapshots:
@@ -3311,7 +3273,7 @@ async def process_due_raid(signup_message_id: int):
             return
 
         current_time = now()
-        if raid.get("cleanup_pending"):
+        if raid_is_closed(raid):
             channel = await fetch_raid_channel(raid)
             guild = getattr(channel, "guild", None)
             if guild is None and raid.get("guild_id"):

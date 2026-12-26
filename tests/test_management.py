@@ -36,7 +36,7 @@ class ManagementTests(unittest.IsolatedAsyncioTestCase):
         bot.DB_PATH = self.original_db_path
         self.directory.cleanup()
 
-    async def resolve_saved_raid(self, *_):
+    async def resolve_saved_raid(self, *_, **__):
         # Latest-roster lookup skips cleanup-pending rows, so hand the command the saved row directly.
         return await bot.fetch_signup(123), None
 
@@ -191,7 +191,7 @@ class ManagementTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(saved["signups"]["MT"]["job"], "Warrior")
 
     async def test_manual_reminder_rechecks_cleanup_pending_state_after_resolving(self):
-        async def resolve(*_):
+        async def resolve(*_, **__):
             snapshot = await bot.fetch_signup(123)
             await self.mark_cleanup_pending()
             return snapshot, None
