@@ -4,7 +4,7 @@ import json
 import logging
 import os
 from collections.abc import Iterable
-from datetime import datetime, time as datetime_time, timedelta, timezone
+from datetime import date, datetime, time as datetime_time, timedelta, timezone
 from pathlib import Path
 from weakref import WeakValueDictionary
 
@@ -23,7 +23,6 @@ class RosterClient(discord.Client):
 
     async def setup_hook(self):
         await init_db()
-        self.add_dynamic_items(LegacyStandbyChoice)
         for raid in await fetch_all_raids():
             self.add_view(RaidSignupView(raid), message_id=raid["signup_message_id"])
         try:
@@ -106,20 +105,8 @@ PRESET_CHOICES = [
     app_commands.Choice(name="FRU", value="Futures Rewritten Ultimate"),
 ]
 
-STANDARD_OFFSETS = {
-    "ET": -5,
-    "CT": -6,
-    "MT": -7,
-    "PT": -8,
-    "UTC": 0,
-}
-
-DST_OFFSETS = {
-    "ET": -4,
-    "CT": -5,
-    "MT": -6,
-    "PT": -7,
-}
+PACIFIC_STANDARD_OFFSET = -8
+PACIFIC_DAYLIGHT_OFFSET = -7
 
 ROLES = [
     ("MT", "Main Tank", "🛡️", discord.ButtonStyle.primary, "Tank"),
@@ -250,7 +237,13 @@ def decode_standby(raw: str | None) -> dict:
 
         player = normalize_player({**entry, "user_id": user_id})
         if player["user_id"] is not None:
-            standby[str(player["user_id"])] = {**player, "roles": roles}
+            standby[str(player["user_id"])] = {
+                "user_id": player["user_id"],
+                "display_name": player["display_name"],
+                "mention": player["mention"],
+                "needs_mount": player["needs_mount"],
+                "roles": roles,
+            }
     return standby
 
 
@@ -324,7 +317,6 @@ def is_recruiting(raid: dict) -> bool:
         any(role_key not in raid["signups"] for role_key in ROLE_LABELS)
         and not raid.get("locked")
         and not raid.get("cleanup_pending")
-        and raid.get("finished_at") is None
     )
 
 
@@ -512,7 +504,7 @@ def bot_left_guild(guild_id: int | None) -> bool:
 
 async def member_needs_raid_role(guild, user_id: int, role, *, excluding: int | None = None) -> bool | None:
     for raid in await fetch_raids_for_role(role.id, role.name):
-        if raid["signup_message_id"] == excluding or raid.get("cleanup_pending") or raid.get("finished_at") is not None:
+        if raid["signup_message_id"] == excluding or raid.get("cleanup_pending"):
             continue
         if not user_is_signed_up(raid, user_id):
             continue
@@ -757,20 +749,6 @@ async def remove_all_raid_roles(guild: discord.Guild | None, raid: dict) -> list
         if warning and warning not in warnings:
             warnings.append(warning)
     return warnings
-
-
-async def queue_raid_role_cleanup(guild, raid: dict) -> list[str]:
-    if guild is None:
-        if raid.get("guild_id") and raid.get("raid_role_id"):
-            for player in raid["signups"].values():
-                if player.get("user_id"):
-                    await queue_role_update(
-                        raid["guild_id"], player["user_id"], raid["raid_role_id"],
-                        raid.get("raid_role_name") or DEFAULT_RAID_ROLE_NAME,
-                        "remove", f"Finished {raid_title(raid)}",
-                    )
-        return ["I could not access the server. Role cleanup remains saved for another attempt."] if raid["signups"] else []
-    return await remove_all_raid_roles(guild, raid)
 
 
 def reminder_text(raid: dict, kind: str, now: int, *, standby_players: list[dict],
@@ -1026,7 +1004,7 @@ async def fetch_all_raids():
     async with aiosqlite.connect(DB_PATH) as db:
         db.row_factory = aiosqlite.Row
         async with db.execute(
-            f"SELECT {RAID_COLUMNS} FROM signups WHERE cleanup_pending = 0 AND finished_at IS NULL",
+            f"SELECT {RAID_COLUMNS} FROM signups WHERE cleanup_pending = 0",
         ) as cursor:
             return [raid_from_row(row) for row in await cursor.fetchall()]
 
@@ -1037,7 +1015,7 @@ async def fetch_raids_for_role(role_id: int, role_name: str):
         async with db.execute(
             f"""
             SELECT {RAID_COLUMNS} FROM signups
-            WHERE cleanup_pending = 0 AND finished_at IS NULL AND (
+            WHERE cleanup_pending = 0 AND (
                 raid_role_id = ? OR raid_role_name = ?
                 OR ((raid_role_name IS NULL OR raid_role_name = '') AND ? = ?)
             )
@@ -1110,9 +1088,9 @@ async def insert_raid(raid: dict) -> None:
                 group_name, reminders_sent, reminder_offset,
                 raid_role_id, raid_role_name, announcement_message_id, setup_message,
                 notify_role_id, notify_role_name, meeting_server, guild_id,
-                finished_at, ready_check_started_at, start_reminder_message_ids
+                ready_check_started_at, start_reminder_message_ids
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 raid["signup_message_id"],
@@ -1137,7 +1115,6 @@ async def insert_raid(raid: dict) -> None:
                 raid["notify_role_name"],
                 raid["meeting_server"],
                 raid.get("guild_id"),
-                raid.get("finished_at"),
                 raid.get("ready_check_started_at"),
                 encode_json(raid.get("start_reminder_message_ids", [])),
             ),
@@ -1261,27 +1238,18 @@ def us_daylight_transitions(year: int) -> tuple[datetime, datetime]:
     )
 
 
-def timezone_for_local_datetime(timezone_name: str, local_datetime: datetime):
-    if timezone_name not in STANDARD_OFFSETS:
-        raise ValueError("That timezone is not available.")
-
-    offset_hours = STANDARD_OFFSETS[timezone_name]
-    if timezone_name in DST_OFFSETS:
-        dst_start, dst_end = us_daylight_transitions(local_datetime.year)
-        if dst_start <= local_datetime < dst_start + timedelta(hours=1):
-            raise ValueError("That local time does not exist because clocks move forward. Choose a time before 2 AM or at or after 3 AM.")
-        if dst_end - timedelta(hours=1) <= local_datetime < dst_end:
-            raise ValueError("That local time occurs twice because clocks move back. Choose a time before 1 AM or at or after 2 AM.")
-        if dst_start < local_datetime < dst_end:
-            offset_hours = DST_OFFSETS[timezone_name]
-
-    return timezone(timedelta(hours=offset_hours), name=timezone_name)
+def pacific_timezone(local_datetime: datetime) -> timezone:
+    dst_start, dst_end = us_daylight_transitions(local_datetime.year)
+    if dst_start <= local_datetime < dst_start + timedelta(hours=1):
+        raise ValueError("That local time does not exist because clocks move forward. Choose a time before 2 AM or at or after 3 AM.")
+    if dst_end - timedelta(hours=1) <= local_datetime < dst_end:
+        raise ValueError("That local time occurs twice because clocks move back. Choose a time before 1 AM or at or after 2 AM.")
+    offset_hours = PACIFIC_DAYLIGHT_OFFSET if dst_start < local_datetime < dst_end else PACIFIC_STANDARD_OFFSET
+    return timezone(timedelta(hours=offset_hours), name=DEFAULT_TIMEZONE_NAME)
 
 
-def parse_raid_date(date_text: str, timezone_name: str = DEFAULT_TIMEZONE_NAME):
+def parse_raid_date(date_text: str) -> date:
     clean_date = " ".join(date_text.strip().replace("-", "/").split())
-    if timezone_name not in STANDARD_OFFSETS:
-        raise ValueError("That timezone is not available.")
 
     date_formats_with_year = (
         "%Y/%m/%d",
@@ -1299,13 +1267,10 @@ def parse_raid_date(date_text: str, timezone_name: str = DEFAULT_TIMEZONE_NAME):
             pass
 
     now = datetime.now(timezone.utc)
-    offset_hours = STANDARD_OFFSETS[timezone_name]
-    if timezone_name in DST_OFFSETS:
-        dst_start, dst_end = us_daylight_transitions(now.year)
-        dst_start_utc = dst_start.replace(tzinfo=timezone.utc) - timedelta(hours=offset_hours)
-        dst_end_utc = dst_end.replace(tzinfo=timezone.utc) - timedelta(hours=DST_OFFSETS[timezone_name])
-        if dst_start_utc <= now < dst_end_utc:
-            offset_hours = DST_OFFSETS[timezone_name]
+    dst_start, dst_end = us_daylight_transitions(now.year)
+    dst_start_utc = dst_start.replace(tzinfo=timezone.utc) - timedelta(hours=PACIFIC_STANDARD_OFFSET)
+    dst_end_utc = dst_end.replace(tzinfo=timezone.utc) - timedelta(hours=PACIFIC_DAYLIGHT_OFFSET)
+    offset_hours = PACIFIC_DAYLIGHT_OFFSET if dst_start_utc <= now < dst_end_utc else PACIFIC_STANDARD_OFFSET
     today = now.astimezone(timezone(timedelta(hours=offset_hours))).date()
     if clean_date.casefold() == "today":
         return today
@@ -1331,8 +1296,8 @@ def parse_raid_date(date_text: str, timezone_name: str = DEFAULT_TIMEZONE_NAME):
     raise ValueError("Use `today` or a date like `5/25`, `May 25`, or `2026-05-25`.")
 
 
-def parse_raid_datetime(date_text: str, time_text: str, timezone_name: str) -> int:
-    parsed_date = parse_raid_date(date_text, timezone_name)
+def parse_raid_datetime(date_text: str, time_text: str) -> int:
+    parsed_date = parse_raid_date(date_text)
 
     clean_time = " ".join(time_text.strip().upper().replace(".", "").split())
     if clean_time.endswith("AM") or clean_time.endswith("PM"):
@@ -1353,16 +1318,13 @@ def parse_raid_datetime(date_text: str, time_text: str, timezone_name: str) -> i
         raise ValueError("Use a time like `20:00`, `8:00 PM`, `8PM`, or `8 PM`.") from None
 
     local_datetime = datetime.combine(parsed_date, parsed_time)
-    selected_timezone = timezone_for_local_datetime(timezone_name, local_datetime)
-    scheduled_datetime = local_datetime.replace(tzinfo=selected_timezone)
+    scheduled_datetime = local_datetime.replace(tzinfo=pacific_timezone(local_datetime))
     return int(scheduled_datetime.timestamp())
 
 
 def schedule_text(raid: dict, *, countdown: bool = True) -> str:
     meeting_text = f"\n**Meeting Server:** {raid['meeting_server']}" if raid.get("meeting_server") else ""
     if raid.get("scheduled_at"):
-        if raid.get("finished_at") is not None:
-            return f"**When:** <t:{raid['scheduled_at']}:F>\n**Finished:** <t:{raid['finished_at']}:F>{meeting_text}"
         countdown_text = f"\n**Countdown:** <t:{raid['scheduled_at']}:R>" if countdown else ""
         return f"**When:** <t:{raid['scheduled_at']}:F>{countdown_text}{meeting_text}"
 
@@ -1376,13 +1338,6 @@ def choose_reminder_offset(scheduled_at: int, now: int | None = None) -> int | N
         if seconds_until_raid + REMINDER_SELECTION_GRACE_SECONDS >= seconds_before:
             return seconds_before
     return None
-
-
-def reminder_label(seconds_before: int | None) -> str:
-    for seconds, label in REMINDER_WINDOWS:
-        if seconds == seconds_before:
-            return label
-    return "disabled"
 
 
 def raid_title(raid: dict) -> str:
@@ -1422,21 +1377,19 @@ ROSTER_REFRESH_WARNING = "The changes were saved, but I could not update every r
 
 def roster_embed(raid: dict) -> discord.Embed:
     missing = missing_role_labels(raid["signups"])
-    finished = raid.get("finished_at") is not None
-    state = "Completed" if finished else "Locked" if raid["locked"] else "Recruiting" if missing else "Full party"
+    state = "Locked" if raid["locked"] else "Recruiting" if missing else "Full party"
     summary = (
         f"**{len(raid['signups'])}/8 signed up · {len(missing)} open · {len(raid['standby'])} standby**\n"
         f"**{state}**\n\n{schedule_text(raid)}"
+        "\n\nChoose a role, pick your job, then answer the mount question."
     )
-    if not finished:
-        summary += "\n\nChoose a role, pick your job, then answer the mount question."
     if raid.get("ready_check_started_at"):
         ready = sum(player.get("ready_status") == "ready" for player in raid["signups"].values())
         summary += f"\n**Ready check:** {ready}/{len(raid['signups'])} ready"
     embed = discord.Embed(
         title=f"⚔️ {raid_title(raid)}",
         description=summary,
-        color=0xC8A34D if finished or not missing else 0x315DA8,
+        color=0xC8A34D if not missing else 0x315DA8,
     )
 
     tank_lines = []
@@ -1499,8 +1452,6 @@ async def update_raid_messages(channel, raid: dict, *, raise_not_found: bool = F
     try:
         signup_message = channel.get_partial_message(raid["signup_message_id"])
         await signup_message.edit(embed=roster_embed(raid), view=view)
-        if raid.get("finished_at") is not None:
-            view.stop()
     except discord.NotFound:
         if raise_not_found:
             raise
@@ -1509,26 +1460,6 @@ async def update_raid_messages(channel, raid: dict, *, raise_not_found: bool = F
     except discord.HTTPException:
         logger.exception("Could not update signup message %s", raid["signup_message_id"])
         updated = False
-
-    roster_message_id = raid.get("roster_message_id")
-    if not roster_message_id or roster_message_id == raid["signup_message_id"]:
-        return updated
-
-    try:
-        roster_message = channel.get_partial_message(roster_message_id)
-        if updated:
-            await roster_message.delete()
-        else:
-            await roster_message.edit(embed=roster_embed(raid))
-    except discord.NotFound:
-        pass
-    except discord.HTTPException:
-        logger.exception("Could not consolidate old roster message %s", roster_message_id)
-        return False
-
-    if updated:
-        raid["roster_message_id"] = None
-        await save_raid_state(raid)
 
     return updated
 
@@ -1784,7 +1715,7 @@ async def create_raid(
         meeting_server = clean_short_text(meeting_server, "Meeting server", 100)
         if raid_name is None:
             raise ValueError("Raid name cannot be blank.")
-        scheduled_at = parse_raid_datetime(date, time, DEFAULT_TIMEZONE_NAME)
+        scheduled_at = parse_raid_datetime(date, time)
         now = int(datetime.now(timezone.utc).timestamp())
         if scheduled_at <= now:
             raise ValueError("Choose a future raid date and time in Pacific Time (PT). Dates without a year use the current year; include the year for a later year.")
@@ -1934,7 +1865,7 @@ class JobChoiceView(ErrorHandledView):
         await interaction.response.defer(ephemeral=True, thinking=False)
         async with get_raid_lock(self.signup_message_id):
             raid = await fetch_signup(self.signup_message_id)
-            if not raid or raid.get("cleanup_pending") or raid.get("finished_at") is not None:
+            if not raid or raid.get("cleanup_pending"):
                 await interaction.followup.send("This raid is no longer accepting job changes.", ephemeral=True)
                 return
             if raid["locked"]:
@@ -1998,7 +1929,7 @@ class MountNeedView(ErrorHandledView):
                 await interaction.followup.send("I could not find this raid signup anymore.", ephemeral=True)
                 return
 
-            if raid.get("cleanup_pending") or raid.get("finished_at") is not None:
+            if raid.get("cleanup_pending"):
                 await interaction.followup.send("This raid is completed or awaiting cleanup.", ephemeral=True)
                 return
 
@@ -2035,48 +1966,6 @@ def standby_panel_text(raid: dict, roles: list[str]) -> str:
         "Confirm with no roles selected to leave standby. This picker expires after 5 minutes without a click; "
         "closing it or letting it expire keeps your saved roles unchanged."
     )
-
-
-class LegacyStandbyChoice(discord.ui.DynamicItem[discord.ui.Button], template=r"standby:(?P<signup_id>[0-9]{1,19}):(?P<user_id>[0-9]{1,20}):DPS"):
-    def __init__(self, signup_message_id: int, user_id: int):
-        super().__init__(discord.ui.Button(label="DPS", custom_id=f"standby:{signup_message_id}:{user_id}:DPS"))
-        self.signup_message_id = signup_message_id
-        self.user_id = user_id
-
-    @classmethod
-    async def from_custom_id(cls, interaction, item, match):
-        return cls(int(match["signup_id"]), int(match["user_id"]))
-
-    async def callback(self, interaction: discord.Interaction):
-        if interaction.user.id != self.user_id:
-            await interaction.response.send_message("This standby picker is not yours.", ephemeral=True)
-            return
-        picker = StandbyRoleView(self.signup_message_id, self.user_id)
-        try:
-            await interaction.response.defer(ephemeral=True, thinking=False)
-            if not 0 < self.signup_message_id < 2**63 or not 0 < self.user_id < 2**64:
-                picker.stop()
-                await interaction.followup.send("This older standby picker is invalid. Open Standby again on the roster.", ephemeral=True)
-                return
-            async with get_raid_lock(self.signup_message_id):
-                raid = await picker.fetch_editable_raid(interaction)
-                if raid is None:
-                    picker.stop()
-                    return
-                if raid.get("channel_id") != interaction.channel_id:
-                    picker.stop()
-                    await interaction.followup.send("This standby picker belongs to a different channel.", ephemeral=True)
-                    return
-                entry = raid["standby"].get(str(self.user_id))
-                picker.roles = normalize_standby_roles(entry["roles"] if entry else [])
-                picker.update_selection_styles()
-            picker.message = await interaction.edit_original_response(
-                content="This older picker has been refreshed from your saved choices.\n" + standby_panel_text(raid, picker.roles),
-                view=picker,
-            )
-        except Exception as error:
-            picker.stop()
-            await picker.on_error(interaction, error, self)
 
 
 class StandbyRoleView(ErrorHandledView):
@@ -2150,7 +2039,7 @@ class StandbyRoleView(ErrorHandledView):
         raid = await fetch_signup(self.signup_message_id)
         if not raid:
             await interaction.followup.send("I could not find this raid signup anymore.", ephemeral=True)
-        elif raid.get("cleanup_pending") or raid.get("finished_at") is not None:
+        elif raid.get("cleanup_pending"):
             await interaction.followup.send("This raid is closed.", ephemeral=True)
         elif raid["locked"]:
             await interaction.followup.send("This roster is locked.", ephemeral=True)
@@ -2195,11 +2084,12 @@ class StandbyRoleView(ErrorHandledView):
             saved_entry = raid["standby"].get(user_key)
             entry = None
             if self.roles:
-                entry = player_from_user(interaction.user) | {
-                    "roles": normalize_standby_roles(self.roles),
+                entry = {
+                    "user_id": interaction.user.id,
+                    "display_name": interaction.user.display_name,
+                    "mention": interaction.user.mention,
                     "needs_mount": saved_entry.get("needs_mount") if saved_entry else None,
-                    "job": saved_entry.get("job") if saved_entry else None,
-                    "ready_status": saved_entry.get("ready_status") if saved_entry else None,
+                    "roles": normalize_standby_roles(self.roles),
                 }
                 raid["standby"][user_key] = entry
                 await save_raid_state(raid)
@@ -2247,7 +2137,7 @@ class RaidSignupView(ErrorHandledView):
         self.add_mount_button()
         self.add_job_button(raid)
         self.add_ready_button(raid)
-        if raid.get("finished_at") is not None or raid.get("cleanup_pending"):
+        if raid.get("cleanup_pending"):
             for item in self.children:
                 item.disabled = True
 
@@ -2310,7 +2200,7 @@ class RaidSignupView(ErrorHandledView):
     async def job_callback(self, interaction: discord.Interaction):
         await interaction.response.defer(ephemeral=True, thinking=True)
         raid = await fetch_signup(self.signup_message_id)
-        if not raid or raid.get("cleanup_pending") or raid.get("finished_at") is not None:
+        if not raid or raid.get("cleanup_pending"):
             await interaction.followup.send("This raid is completed or unavailable.", ephemeral=True)
             return
         if raid["locked"]:
@@ -2338,7 +2228,7 @@ class RaidSignupView(ErrorHandledView):
     async def ready_callback(self, interaction: discord.Interaction):
         await interaction.response.defer(ephemeral=True, thinking=True)
         raid = await fetch_signup(self.signup_message_id)
-        if not raid or raid.get("cleanup_pending") or raid.get("finished_at") is not None:
+        if not raid or raid.get("cleanup_pending"):
             await interaction.followup.send("This raid is completed or unavailable.", ephemeral=True)
             return
         if not raid.get("ready_check_started_at") or not user_is_signed_up(raid, interaction.user.id):
@@ -2356,7 +2246,7 @@ class RaidSignupView(ErrorHandledView):
             await interaction.followup.send("I could not find this raid signup anymore.", ephemeral=True)
             return
 
-        if raid.get("cleanup_pending") or raid.get("finished_at") is not None:
+        if raid.get("cleanup_pending"):
             await interaction.followup.send("This raid is completed or awaiting cleanup.", ephemeral=True)
             return
 
@@ -2389,7 +2279,7 @@ class RaidSignupView(ErrorHandledView):
                 await interaction.followup.send("This roster is locked.", ephemeral=True)
                 return
 
-            if raid.get("finished_at") is not None or raid.get("cleanup_pending"):
+            if raid.get("cleanup_pending"):
                 await interaction.followup.send("This raid is completed or awaiting cleanup.", ephemeral=True)
                 return
 
@@ -2415,8 +2305,6 @@ class RaidSignupView(ErrorHandledView):
             standby_entry = raid["standby"].get(str(user_id))
             if needs_mount is None and standby_entry:
                 needs_mount = standby_entry.get("needs_mount")
-            if job is None and standby_entry:
-                job = standby_entry.get("job")
 
             remove_user_from_standby(raid["standby"], user_id)
             raid["signups"][role_key] = player_from_user(interaction.user) | {
@@ -2461,7 +2349,7 @@ class RaidSignupView(ErrorHandledView):
             await interaction.followup.send("This roster is locked.", ephemeral=True)
             return
 
-        if raid.get("finished_at") is not None or raid.get("cleanup_pending"):
+        if raid.get("cleanup_pending"):
             await interaction.followup.send("This raid is completed or awaiting cleanup.", ephemeral=True)
             return
 
@@ -2630,7 +2518,7 @@ async def lockroster(interaction: discord.Interaction, signup_message_id: str | 
         if not raid:
             await interaction.followup.send("That roster was already deleted.", ephemeral=True)
             return
-        if raid.get("finished_at") is not None or raid.get("cleanup_pending"):
+        if raid.get("cleanup_pending"):
             await interaction.followup.send("Completed rosters cannot be changed.", ephemeral=True)
             return
         raid["locked"] = True
@@ -2663,7 +2551,7 @@ async def unlockroster(interaction: discord.Interaction, signup_message_id: str 
         if not raid:
             await interaction.followup.send("That roster was already deleted.", ephemeral=True)
             return
-        if raid.get("finished_at") is not None or raid.get("cleanup_pending"):
+        if raid.get("cleanup_pending"):
             await interaction.followup.send("Completed rosters cannot be reopened.", ephemeral=True)
             return
         raid["locked"] = False
@@ -2710,7 +2598,7 @@ async def remindraid(interaction: discord.Interaction, signup_message_id: str | 
 
     async with get_raid_lock(raid["signup_message_id"]):
         raid = await fetch_signup(raid["signup_message_id"])
-        if not raid or raid.get("finished_at") is not None or raid.get("cleanup_pending"):
+        if not raid or raid.get("cleanup_pending"):
             await interaction.followup.send("Completed or deleted raids cannot send reminders.", ephemeral=True)
             return
         try:
@@ -2788,7 +2676,7 @@ async def raidrole(
             await interaction.followup.send("That roster was already deleted.", ephemeral=True)
             return
 
-        if raid.get("finished_at") is not None or raid.get("cleanup_pending"):
+        if raid.get("cleanup_pending"):
             await interaction.followup.send("Completed rosters cannot change signup roles.", ephemeral=True)
             return
         warnings = []
@@ -2851,27 +2739,24 @@ async def repairraid(interaction: discord.Interaction, signup_message_id: str | 
             await interaction.followup.send("That raid was deleted or is awaiting deletion cleanup.", ephemeral=True)
             return
         warnings = await repair_raid_messages(interaction.channel, raid)
-        if raid.get("finished_at") is not None:
-            warnings.extend(await queue_raid_role_cleanup(interaction.guild, raid))
-        else:
-            role = raid_role_for_guild(interaction.guild, raid)
-            for player in raid["signups"].values():
-                user_id = player.get("user_id")
-                if not user_id:
-                    continue
-                try:
-                    member = await fetch_guild_member(interaction.guild, user_id)
-                except discord.HTTPException:
-                    if role is not None:
-                        await queue_role_update(
-                            interaction.guild.id, user_id, role.id, role.name, "add", f"Repair {raid_title(raid)}",
-                        )
-                    warnings.append("I could not check a player's server membership; the role update remains saved for retry.")
-                    continue
-                if member is not None:
-                    warning = await add_raid_role(member, raid)
-                    if warning:
-                        warnings.append(warning)
+        role = raid_role_for_guild(interaction.guild, raid)
+        for player in raid["signups"].values():
+            user_id = player.get("user_id")
+            if not user_id:
+                continue
+            try:
+                member = await fetch_guild_member(interaction.guild, user_id)
+            except discord.HTTPException:
+                if role is not None:
+                    await queue_role_update(
+                        interaction.guild.id, user_id, role.id, role.name, "add", f"Repair {raid_title(raid)}",
+                    )
+                warnings.append("I could not check a player's server membership; the role update remains saved for retry.")
+                continue
+            if member is not None:
+                warning = await add_raid_role(member, raid)
+                if warning:
+                    warnings.append(warning)
         warnings.extend(await retry_pending_role_updates(interaction.guild.id))
     message = f"Checked posts and roles for **{raid_title(raid)}**."
     if warnings:
@@ -2937,7 +2822,7 @@ async def clearroster(interaction: discord.Interaction, signup_message_id: str |
             await interaction.followup.send("That roster was already deleted.", ephemeral=True)
             return
 
-        if raid.get("finished_at") is not None or raid.get("cleanup_pending"):
+        if raid.get("cleanup_pending"):
             await interaction.followup.send("Completed rosters cannot be cleared. Use a deletion command to remove one.", ephemeral=True)
             return
         signed_players = list(raid["signups"].values())
@@ -3180,7 +3065,7 @@ class ReadyCheckView(ErrorHandledView):
             return
         async with get_raid_lock(self.signup_message_id):
             raid = await fetch_signup(self.signup_message_id)
-            if not raid or raid.get("cleanup_pending") or raid.get("finished_at") is not None:
+            if not raid or raid.get("cleanup_pending"):
                 await interaction.followup.send("This raid is no longer accepting ready-check answers.", ephemeral=True)
                 return
             if raid.get("ready_check_started_at") != self.generation:
@@ -3259,7 +3144,7 @@ async def editraid(
         return
     async with get_raid_lock(raid["signup_message_id"]):
         raid = await fetch_signup(raid["signup_message_id"])
-        if not raid or raid.get("cleanup_pending") or raid.get("finished_at") is not None:
+        if not raid or raid.get("cleanup_pending"):
             await interaction.followup.send("Only an active raid can be edited.", ephemeral=True)
             return
         try:
@@ -3274,7 +3159,7 @@ async def editraid(
             if group is not None:
                 changes["group_name"] = clean_short_text(None if group.strip() == "-" else group, "Group name", 50)
             if date is not None:
-                scheduled_at = parse_raid_datetime(date, time, DEFAULT_TIMEZONE_NAME)
+                scheduled_at = parse_raid_datetime(date, time)
                 now = int(datetime.now(timezone.utc).timestamp())
                 if scheduled_at <= now:
                     raise ValueError("Choose a future raid date and time in Pacific Time.")
@@ -3334,7 +3219,7 @@ async def readycheck(interaction: discord.Interaction, signup_message_id: str | 
         return
     async with get_raid_lock(raid["signup_message_id"]):
         raid = await fetch_signup(raid["signup_message_id"])
-        if not raid or raid.get("cleanup_pending") or raid.get("finished_at") is not None:
+        if not raid or raid.get("cleanup_pending"):
             await interaction.followup.send("Only an active raid can start a ready check.", ephemeral=True)
             return
         if not raid["signups"]:
@@ -3387,8 +3272,6 @@ def reminder_work_due(raid: dict, now: int) -> bool:
         return False
     if now >= scheduled_at:
         return bool(raid.get("start_reminder_message_ids"))
-    if raid.get("finished_at") is not None:
-        return False
     if now >= scheduled_at - FIVE_MINUTE_REMINDER_SECONDS:
         return not raid["reminders_sent"].get("five_minute")
 
@@ -3469,8 +3352,6 @@ async def process_due_raid(signup_message_id: int):
             if raid.get("start_reminder_message_ids"):
                 channel = await fetch_raid_channel(raid)
                 await delete_start_reminders(channel, raid)
-            return
-        if raid.get("finished_at") is not None:
             return
 
         reminder_offset = raid.get("reminder_offset")

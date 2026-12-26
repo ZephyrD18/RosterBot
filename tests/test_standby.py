@@ -46,7 +46,6 @@ class StandbyTests(unittest.IsolatedAsyncioTestCase):
         self.raid["standby"]["42"] = bot.player_from_user(self.event().user) | {
             "roles": roles,
             "needs_mount": needs_mount,
-            "job": "Warrior" if "Tank" in roles else None,
         }
         await bot.save_raid_state(self.raid)
 
@@ -86,7 +85,6 @@ class StandbyTests(unittest.IsolatedAsyncioTestCase):
         saved = (await bot.fetch_signup(123))["standby"]["42"]
         self.assertEqual(saved["roles"], ["Tank", "Melee DPS"])
         self.assertFalse(saved["needs_mount"])
-        self.assertEqual(saved["job"], "Warrior")
         self.assertEqual(starting_roles, ["Tank"])
         self.assertTrue(view.is_finished())
         event.followup.send.assert_not_awaited()
@@ -178,7 +176,7 @@ class StandbyTests(unittest.IsolatedAsyncioTestCase):
         await view.confirm_callback(event)
         saved = (await bot.fetch_signup(123))["standby"]["42"]
         self.assertEqual(saved["roles"], bot.STANDBY_CHOICES)
-        self.assertIsNone(saved["job"])
+        self.assertNotIn("job", saved)
         event.followup.send.assert_not_awaited()
 
     async def test_invalid_category_cannot_be_added_to_draft(self):

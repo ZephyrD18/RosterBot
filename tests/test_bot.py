@@ -168,7 +168,7 @@ class RosterFormattingTests(unittest.TestCase):
         self.assertEqual("\n".join(chunks), text)
 
     def test_compact_pm_time_uses_pacific_daylight_time(self):
-        timestamp = bot.parse_raid_datetime("9/12/2026", "10PM", "PT")
+        timestamp = bot.parse_raid_datetime("9/12/2026", "10PM")
         expected = int(datetime(2026, 9, 13, 5, 0, tzinfo=timezone.utc).timestamp())
 
         self.assertEqual(timestamp, expected)

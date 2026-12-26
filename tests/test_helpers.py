@@ -81,8 +81,7 @@ class HelperTests(unittest.TestCase):
                 return datetime(2027, 1, 1, 1, tzinfo=timezone.utc).astimezone(tz)
 
         with patch.object(bot, "datetime", FrozenDatetime):
-            self.assertEqual(bot.parse_raid_date("12/31", "PT"), date(2026, 12, 31))
-            self.assertEqual(bot.parse_raid_date("12/31", "UTC"), date(2027, 12, 31))
+            self.assertEqual(bot.parse_raid_date("12/31"), date(2026, 12, 31))
 
     def test_yearless_dates_never_roll_forward_to_another_year(self):
         class FrozenDatetime(datetime):
@@ -91,15 +90,13 @@ class HelperTests(unittest.TestCase):
                 return datetime(2026, 10, 25, 0, 30, tzinfo=timezone.utc).astimezone(tz)
 
         with patch.object(bot, "datetime", FrozenDatetime):
-            for zone in ("PT", "ET", "UTC"):
-                for value in ("10/24", "Oct 24", "October 24"):
-                    with self.subTest(zone=zone, value=value):
-                        self.assertEqual(bot.parse_raid_date(value, zone), date(2026, 10, 24))
+            for value in ("10/24", "Oct 24", "October 24"):
+                with self.subTest(value=value):
+                    self.assertEqual(bot.parse_raid_date(value), date(2026, 10, 24))
             self.assertEqual(bot.parse_raid_date("10/23"), date(2026, 10, 23))
             self.assertEqual(bot.parse_raid_date("1/1"), date(2026, 1, 1))
             self.assertEqual(bot.parse_raid_date("1/1/2027"), date(2027, 1, 1))
             self.assertEqual(bot.parse_raid_date(" TODAY "), date(2026, 10, 24))
-            self.assertEqual(bot.parse_raid_date("today", "UTC"), date(2026, 10, 25))
             with self.assertRaisesRegex(ValueError, "does not exist in 2026"):
                 bot.parse_raid_date("2/29")
             self.assertEqual(bot.parse_raid_date("2028-02-29"), date(2028, 2, 29))
@@ -116,17 +113,16 @@ class HelperTests(unittest.TestCase):
 
     def test_dst_gap_and_repeated_hour_are_rejected(self):
         with self.assertRaisesRegex(ValueError, "does not exist"):
-            bot.parse_raid_datetime("3/8/2026", "2:30AM", "PT")
+            bot.parse_raid_datetime("3/8/2026", "2:30AM")
         with self.assertRaisesRegex(ValueError, "occurs twice"):
-            bot.parse_raid_datetime("11/1/2026", "1:30AM", "PT")
+            bot.parse_raid_datetime("11/1/2026", "1:30AM")
 
-    def test_dst_transition_boundaries_and_utc(self):
+    def test_dst_transition_boundaries(self):
         cases = (
-            ("3/8/2026", "1:59AM", "PT", datetime(2026, 3, 8, 9, 59, tzinfo=timezone.utc)),
-            ("3/8/2026", "3AM", "PT", datetime(2026, 3, 8, 10, tzinfo=timezone.utc)),
-            ("11/1/2026", "2AM", "PT", datetime(2026, 11, 1, 10, tzinfo=timezone.utc)),
-            ("3/8/2026", "2:30AM", "UTC", datetime(2026, 3, 8, 2, 30, tzinfo=timezone.utc)),
+            ("3/8/2026", "1:59AM", datetime(2026, 3, 8, 9, 59, tzinfo=timezone.utc)),
+            ("3/8/2026", "3AM", datetime(2026, 3, 8, 10, tzinfo=timezone.utc)),
+            ("11/1/2026", "2AM", datetime(2026, 11, 1, 10, tzinfo=timezone.utc)),
         )
-        for raid_date, raid_time, zone, expected in cases:
-            with self.subTest(date=raid_date, time=raid_time, zone=zone):
-                self.assertEqual(bot.parse_raid_datetime(raid_date, raid_time, zone), int(expected.timestamp()))
+        for raid_date, raid_time, expected in cases:
+            with self.subTest(date=raid_date, time=raid_time):
+                self.assertEqual(bot.parse_raid_datetime(raid_date, raid_time), int(expected.timestamp()))

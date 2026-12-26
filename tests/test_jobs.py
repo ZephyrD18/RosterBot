@@ -4,8 +4,6 @@ import unittest
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
-import aiosqlite
-
 import bot
 from test_bot import sample_raid
 from test_interactions import interaction
@@ -124,20 +122,6 @@ class JobChoiceTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("signup changed", self.event.followup.send.await_args.args[0])
         view.stop()
 
-    async def test_completed_raid_rejects_job_changes_and_disables_all_buttons(self):
-        self.raid["finished_at"] = 1234
-        self.raid["locked"] = True
-        async with aiosqlite.connect(bot.DB_PATH) as db:
-            await db.execute("UPDATE signups SET finished_at = 1234, locked = 1 WHERE signup_message_id = 123")
-            await db.commit()
-        picker = bot.JobChoiceView(123, 42, "MT")
-        await picker.set_job(self.event, "Warrior")
-        self.assertIsNone((await bot.fetch_signup(123))["signups"]["MT"]["job"])
-        view = bot.RaidSignupView(self.raid)
-        self.assertTrue(all(item.disabled for item in view.children))
-        picker.stop()
-        view.stop()
-
     async def test_locked_roster_rejects_an_open_job_picker(self):
         view = bot.JobChoiceView(123, 42, "MT")
         self.raid["locked"] = True
@@ -171,5 +155,5 @@ class JobChoiceTests(unittest.IsolatedAsyncioTestCase):
         await view.job_callback(self.event)
         self.assertIn("Choose an open roster role first", self.event.followup.send.await_args.args[0])
         self.assertNotIn("view", self.event.followup.send.await_args.kwargs)
-        self.assertIsNone((await bot.fetch_signup(123))["standby"]["42"]["job"])
+        self.assertNotIn("job", (await bot.fetch_signup(123))["standby"]["42"])
         view.stop()

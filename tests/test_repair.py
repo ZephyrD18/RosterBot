@@ -94,7 +94,6 @@ class CanonicalRepairTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(saved["signups"]["MT"]["job"], "Warrior")
         self.assertFalse(saved["signups"]["MT"]["needs_mount"])
         self.assertEqual(saved["signups"]["MT"]["ready_status"], "ready")
-        self.assertIsNone(saved["roster_message_id"])
         self.assertTrue(self.old_view.is_finished())
         view = self.channel.created[0].view
         self.assertIsInstance(view, bot.RaidSignupView)
@@ -128,26 +127,15 @@ class CanonicalRepairTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await bot.fetch_signup(123))["signups"]["MT"]["job"], "Warrior")
         self.assertIsNone(await bot.fetch_signup(1000))
 
-    async def test_legacy_second_card_is_removed_only_after_primary_can_be_refreshed(self):
-        warnings = await self.repair()
-        self.assertEqual(warnings, [])
-        self.assertEqual(self.channel.created, [])
-        self.assertTrue(self.channel.messages[123].exists)
-        self.assertFalse(self.channel.messages[456].exists)
-        self.assertIsNone((await bot.fetch_signup(123))["roster_message_id"])
-        self.assertIn("Warrior", self.channel.messages[123].embed.fields[0].value)
-
     async def test_bump_moves_canonical_post_and_retires_old_buttons(self):
         warnings = await self.repair(repost=True)
         self.assertEqual(warnings, [])
         self.assertFalse(self.channel.messages[123].exists)
-        self.assertFalse(self.channel.messages[456].exists)
         self.assertTrue(self.channel.created[0].exists)
         self.assertTrue(self.old_view.is_finished())
         self.assertIsNone(await bot.fetch_signup(123))
         saved = await bot.fetch_signup(1000)
         self.assertEqual(saved["signups"]["MT"]["user_id"], 42)
-        self.assertIsNone(saved["roster_message_id"])
 
     async def save_announcement(self, *, exists=True):
         self.raid["announcement_message_id"] = 789

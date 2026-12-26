@@ -210,9 +210,9 @@ class InteractionStateTests(unittest.IsolatedAsyncioTestCase):
             patch.object(bot, "save_raid_state", new=AsyncMock()),
         ):
             self.assertTrue(await bot.update_raid_messages(channel, raid()))
-        self.assertEqual([call.args[0] for call in channel.get_partial_message.call_args_list], [123, 456])
+        self.assertEqual([call.args[0] for call in channel.get_partial_message.call_args_list], [123])
         message.edit.assert_awaited_once()
-        message.delete.assert_awaited_once()
+        message.delete.assert_not_awaited()
 
     async def test_partial_post_deletion_keeps_saved_roster_and_roles(self):
         event, _ = interaction()

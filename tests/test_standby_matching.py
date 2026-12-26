@@ -34,7 +34,7 @@ class StandbyPingTests(unittest.TestCase):
         self.assertEqual(self.pinged(raid), [])
 
     def test_closed_rosters_do_not_recruit_standby_into_unclaimable_slots(self):
-        for closed_state in ({"locked": True}, {"cleanup_pending": True}, {"finished_at": 1234}):
+        for closed_state in ({"locked": True}, {"cleanup_pending": True}):
             with self.subTest(closed_state=closed_state):
                 raid = self.raid("MT") | closed_state
                 raid["standby"] = {"42": self.player(42, "Tank")}
@@ -63,7 +63,7 @@ class StandbyPingTests(unittest.TestCase):
             "42": {"roles": ["Tank", "DPS"], "job": "Warrior", "needs_mount": False},
         }))
         self.assertEqual(saved["42"]["roles"], ["Tank", "Melee DPS", "Range DPS"])
-        self.assertEqual(saved["42"]["job"], "Warrior")
+        self.assertNotIn("job", saved["42"])
         self.assertFalse(saved["42"]["needs_mount"])
         raid = self.raid("R2") | {"standby": saved}
         self.assertEqual(self.pinged(raid), [42])
