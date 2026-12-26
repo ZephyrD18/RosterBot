@@ -14,8 +14,7 @@ a job picker from your old slot cannot change your new signup.
 | Main Tank / Off Tank | Paladin, Warrior, Dark Knight, Gunbreaker |
 | Healer 1 / Healer 2 | White Mage, Scholar, Astrologian, Sage |
 | Melee 1 / Melee 2 | Monk, Dragoon, Ninja, Samurai, Reaper, Viper |
-| Physical Ranged | Bard, Machinist, Dancer |
-| Caster | Black Mage, Summoner, Red Mage, Pictomancer |
+| Ranged 1 / Ranged 2 | Bard, Machinist, Dancer, Black Mage, Summoner, Red Mage, Pictomancer |
 
 These are the 21 standard raid jobs, grouped using the official [FFXIV job guide](https://na.finalfantasyxiv.com/jobguide/battle/).
 Limited jobs are excluded from this standard raid composition. No game artwork is bundled.
@@ -69,7 +68,7 @@ Standby offers four choices: **Tank**, **Healer**, **Melee DPS**, and **Range DP
 the mount question; those choices appear after claiming a main slot. Existing broad **DPS** selections migrate to both DPS categories.
 Selected buttons are highlighted; **Clear selections** only changes the draft until confirmed.
 Five minutes before start, standby players are pinged only if they can fill a currently open slot. They click the normal roster
-role button, then choose a job. Range DPS matches both Physical Ranged and Caster; Melee DPS matches either melee slot.
+role button, then choose a job. Range DPS matches either ranged slot; Melee DPS matches either melee slot.
 There are no Accept/Decline offers or reserved slots. A full roster sends a simple start reminder and does not ping standby.
 The final reminder uses static wording and deletes at the raid start. Its message IDs are saved for cleanup after restart or
 Discord failures. Rescheduling removes an old final reminder before changing the time. Earlier automatic reminders remain visible.

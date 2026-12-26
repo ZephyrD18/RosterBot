@@ -1,3 +1,4 @@
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -8,6 +9,9 @@ import aiosqlite
 import bot
 from test_bot import sample_raid
 from test_interactions import interaction
+from test_storage import make_raid
+
+RANGED = ("Bard", "Machinist", "Dancer", "Black Mage", "Summoner", "Red Mage", "Pictomancer")
 
 
 class JobChoiceTests(unittest.IsolatedAsyncioTestCase):
@@ -34,8 +38,8 @@ class JobChoiceTests(unittest.IsolatedAsyncioTestCase):
             "H2": ("White Mage", "Scholar", "Astrologian", "Sage"),
             "M1": ("Monk", "Dragoon", "Ninja", "Samurai", "Reaper", "Viper"),
             "M2": ("Monk", "Dragoon", "Ninja", "Samurai", "Reaper", "Viper"),
-            "R1": ("Bard", "Machinist", "Dancer"),
-            "R2": ("Black Mage", "Summoner", "Red Mage", "Pictomancer"),
+            "R1": RANGED,
+            "R2": RANGED,
         }
         for role_key, jobs in expected.items():
             with self.subTest(role_key=role_key):
@@ -45,6 +49,28 @@ class JobChoiceTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(view.menu.max_values, 1)
                 view.stop()
         self.assertEqual(len(bot.ALL_JOBS), 21)
+
+    def test_both_ranged_slots_offer_all_seven_ranged_jobs(self):
+        self.assertEqual(bot.compatible_jobs("R1"), RANGED)
+        self.assertEqual(bot.compatible_jobs("R2"), RANGED)
+        self.assertEqual((bot.ROLE_LABELS["R1"], bot.ROLE_LABELS["R2"]), ("Ranged 1", "Ranged 2"))
+
+    def test_ranged_jobs_saved_before_the_merge_still_load(self):
+        signups = bot.decode_signups(json.dumps({
+            "R1": {"user_id": 1, "job": "Bard"}, "R2": {"user_id": 2, "job": "Black Mage"},
+        }))
+        dps = next(f.value for f in bot.roster_embed(make_raid() | {"signups": signups}).fields if f.name == "DPS")
+        self.assertIn("**Ranged 1:** <@1> · Bard", dps)
+        self.assertIn("**Ranged 2:** <@2> · Black Mage", dps)
+
+    async def test_caster_can_take_ranged_1(self):
+        self.raid["signups"]["R1"] = self.raid["signups"].pop("MT")
+        await bot.save_raid_state(self.raid)
+        view = bot.JobChoiceView(123, 42, "R1")
+        with patch.object(bot, "update_raid_messages", new=AsyncMock(return_value=True)):
+            await view.set_job(self.event, "Pictomancer")
+        self.assertEqual((await bot.fetch_signup(123))["signups"]["R1"]["job"], "Pictomancer")
+        view.stop()
 
     async def test_warrior_choice_opens_clickable_mount_question_and_no_is_saved(self):
         view = bot.JobChoiceView(123, 42, "MT")

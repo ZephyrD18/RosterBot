@@ -127,8 +127,8 @@ ROLES = [
     ("H2", "Healer 2", "✨", discord.ButtonStyle.success, "Healer"),
     ("M1", "Melee 1", "⚔️", discord.ButtonStyle.danger, "DPS"),
     ("M2", "Melee 2", "⚔️", discord.ButtonStyle.danger, "DPS"),
-    ("R1", "Physical Ranged", "🏹", discord.ButtonStyle.danger, "DPS"),
-    ("R2", "Caster", "🔮", discord.ButtonStyle.danger, "DPS"),
+    ("R1", "Ranged 1", "🏹", discord.ButtonStyle.danger, "DPS"),
+    ("R2", "Ranged 2", "🏹", discord.ButtonStyle.danger, "DPS"),
 ]
 
 ROLE_LABELS = {key: label for key, label, _, _, _ in ROLES}
@@ -136,12 +136,11 @@ JOB_GROUPS = {
     "Tank": ("Paladin", "Warrior", "Dark Knight", "Gunbreaker"),
     "Healer": ("White Mage", "Scholar", "Astrologian", "Sage"),
     "Melee": ("Monk", "Dragoon", "Ninja", "Samurai", "Reaper", "Viper"),
-    "Physical Ranged": ("Bard", "Machinist", "Dancer"),
-    "Caster": ("Black Mage", "Summoner", "Red Mage", "Pictomancer"),
+    "Ranged": ("Bard", "Machinist", "Dancer", "Black Mage", "Summoner", "Red Mage", "Pictomancer"),
 }
 ROLE_JOB_GROUPS = {
     "MT": "Tank", "OT": "Tank", "H1": "Healer", "H2": "Healer",
-    "M1": "Melee", "M2": "Melee", "R1": "Physical Ranged", "R2": "Caster",
+    "M1": "Melee", "M2": "Melee", "R1": "Ranged", "R2": "Ranged",
 }
 ALL_JOBS = frozenset(job for jobs in JOB_GROUPS.values() for job in jobs)
 
