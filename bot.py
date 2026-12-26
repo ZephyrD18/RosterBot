@@ -944,6 +944,18 @@ async def init_db():
                     (encode_json(ids), message_id),
                 )
 
+        # Rosters finished under the retired completion feature expire on the normal two-hour path.
+        await db.execute(
+            """
+            UPDATE signups
+            SET locked = 1,
+                scheduled_at = MIN(COALESCE(scheduled_at, finished_at - ?), finished_at - ?),
+                finished_at = NULL
+            WHERE finished_at IS NOT NULL AND cleanup_pending = 0
+            """,
+            (RAID_CLEANUP_SECONDS, RAID_CLEANUP_SECONDS),
+        )
+
         await db.execute(
             "CREATE INDEX IF NOT EXISTS signups_channel_latest ON signups(channel_id, signup_message_id DESC)"
         )

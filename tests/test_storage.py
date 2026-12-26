@@ -336,6 +336,32 @@ class StorageTests(unittest.IsolatedAsyncioTestCase):
         remove.assert_awaited_once()
         self.assertIsNone(await bot.fetch_signup(123))
 
+    async def test_startup_retires_legacy_finished_rosters_through_the_two_hour_path(self):
+        now = 1_000_000
+        await bot.insert_raid(make_raid(123, scheduled_at=None))
+        await bot.insert_raid(make_raid(124, scheduled_at=now - 3600))
+        async with aiosqlite.connect(bot.DB_PATH) as db:
+            await db.execute("UPDATE signups SET finished_at = ?", (now - 60,))
+            await db.commit()
+        await bot.init_db()
+        await bot.init_db()
+        async with aiosqlite.connect(bot.DB_PATH) as db:
+            async with db.execute("SELECT signup_message_id, locked, finished_at, scheduled_at FROM signups") as cursor:
+                rows = {row[0]: row[1:] for row in await cursor.fetchall()}
+        self.assertEqual(rows, {123: (1, None, now - 60 - 7200), 124: (1, None, now - 60 - 7200)})
+
+        channel = SimpleNamespace(guild=object())
+        with (
+            patch.object(bot, "fetch_raid_channel", new=AsyncMock(return_value=channel)),
+            patch.object(bot, "delete_raid_messages", new=AsyncMock(return_value=True)) as posts,
+            patch.object(bot, "remove_all_raid_roles", new=AsyncMock(return_value=[])) as remove,
+        ):
+            await self.run_reminders(now)
+        self.assertEqual(posts.await_count, 2)
+        self.assertEqual(remove.await_count, 2)
+        self.assertIsNone(await bot.fetch_signup(123))
+        self.assertIsNone(await bot.fetch_signup(124))
+
 
 class LifecycleTests(unittest.IsolatedAsyncioTestCase):
     async def test_setup_restores_views_and_close_cancels_both_owned_workers(self):

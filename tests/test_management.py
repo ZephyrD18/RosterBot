@@ -5,6 +5,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
+import aiosqlite
+
 import bot
 from test_bot import DISTANT_DATE, FUTURE_DATE, sample_raid
 from test_interactions import interaction
@@ -34,6 +36,15 @@ class ManagementTests(unittest.IsolatedAsyncioTestCase):
     async def asyncTearDown(self):
         bot.DB_PATH = self.original_db_path
         self.directory.cleanup()
+
+    async def resolve_saved_raid(self, *_):
+        # Latest-roster lookup skips cleanup-pending rows, so hand the command the saved row directly.
+        return await bot.fetch_signup(123), None
+
+    async def mark_cleanup_pending(self):
+        async with aiosqlite.connect(bot.DB_PATH) as db:
+            await db.execute("UPDATE signups SET cleanup_pending = 1, locked = 1 WHERE signup_message_id = 123")
+            await db.commit()
 
     async def test_reschedule_preserves_signup_job_and_mount_and_resets_readiness(self):
         self.raid["reminders_sent"] = {"automatic": True, "five_minute": True}
@@ -111,6 +122,14 @@ class ManagementTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual((await bot.fetch_signup(123))["scheduled_at"], self.raid["scheduled_at"])
         self.event.channel.send.assert_not_awaited()
 
+    async def test_cleanup_pending_roster_cannot_be_edited_or_ready_checked(self):
+        await self.mark_cleanup_pending()
+        for command, arguments in ((bot.editraid, {"raid_name": "Changed"}), (bot.readycheck, {})):
+            with patch.object(bot, "resolve_raid_for_command", side_effect=self.resolve_saved_raid):
+                await command.callback(self.event, **arguments)
+            self.assertIn("Only an active raid", self.event.followup.send.await_args.args[0])
+        self.event.channel.send.assert_not_awaited()
+
     async def test_ready_check_clears_previous_answers_and_accepts_only_signed_players(self):
         with patch.object(bot, "update_raid_messages", new=AsyncMock(return_value=True)):
             await bot.readycheck.callback(self.event)
@@ -149,6 +168,40 @@ class ManagementTests(unittest.IsolatedAsyncioTestCase):
             second = (await bot.fetch_signup(123))["ready_check_started_at"]
         self.assertEqual(first, 101)
         self.assertEqual(second, 102)
+
+    async def test_cleanup_pending_roster_rejects_unlock_clear_lock_and_role_changes(self):
+        await self.mark_cleanup_pending()
+        for command, arguments in (
+            (bot.unlockroster, ()), (bot.clearroster, ()),
+            (bot.lockroster, ()), (bot.raidrole, (self.role,)),
+        ):
+            with self.subTest(command=command.name):
+                with (
+                    patch.object(bot, "save_raid_state", new=AsyncMock()) as save,
+                    patch.object(bot, "update_raid_messages", new=AsyncMock()) as refresh,
+                    patch.object(bot, "add_raid_role", new=AsyncMock()) as add,
+                    patch.object(bot, "resolve_raid_for_command", side_effect=self.resolve_saved_raid),
+                ):
+                    await command.callback(self.event, *arguments)
+                save.assert_not_awaited()
+                refresh.assert_not_awaited()
+                add.assert_not_awaited()
+                self.assertIn("rosters cannot", self.event.followup.send.await_args.args[0])
+        saved = await bot.fetch_signup(123)
+        self.assertTrue(saved["locked"])
+        self.assertTrue(saved["cleanup_pending"])
+        self.assertEqual(saved["signups"]["MT"]["job"], "Warrior")
+
+    async def test_manual_reminder_rechecks_cleanup_pending_state_after_resolving(self):
+        async def resolve(*_):
+            snapshot = await bot.fetch_signup(123)
+            await self.mark_cleanup_pending()
+            return snapshot, None
+
+        with patch.object(bot, "resolve_raid_for_command", side_effect=resolve):
+            await bot.remindraid.callback(self.event)
+        self.event.channel.send.assert_not_awaited()
+        self.assertIn("cannot send reminders", self.event.followup.send.await_args.args[0])
 
     async def test_remindraid_pings_standby_when_a_slot_is_open(self):
         self.raid["signups"]["MT"] |= {"user_id": 41, "mention": "<@41>"}
