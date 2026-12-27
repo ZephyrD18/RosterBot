@@ -4,7 +4,7 @@ from unittest.mock import AsyncMock, patch
 
 import discord
 
-from rosterbot import config, posts, roles, roster, storage
+from rosterbot import config, posts, reminders, roles, storage
 from test_bot import FUTURE_DATE
 
 
@@ -90,19 +90,23 @@ class RoleSecurityTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("could not find a Discord role named `Missing`", await roles.add_raid_role(self.member, self.raid))
         self.member.add_roles.assert_not_awaited()
 
-    def test_start_reminders_exclude_unqualified_standby_and_role_mentions(self):
+    async def test_reminders_never_mention_a_role_or_everyone(self):
         self.role.mentionable = True
-        self.raid["standby"] = {"43": {"user_id": 43, "mention": "<@43>"}}
-        reminder = roster.reminder_text(
-            self.raid | {"scheduled_at": 123}, "start", 0, standby_players=[], include_signed_players=True,
-        )
-        self.assertIn("<@42>", reminder)
-        self.assertNotIn("<@43>", reminder)
-        self.assertNotIn(self.role.mention, reminder)
-        allowed = roster.mentions_for(self.raid["signups"].values())
-        self.assertFalse(allowed.everyone)
-        self.assertFalse(allowed.roles)
-        self.assertEqual([user.id for user in allowed.users], [42])
+        raid = self.raid | {
+            "scheduled_at": 2_000_000_000, "guild_id": 1, "channel_id": 789, "date": "1/1/2033", "time": "8PM",
+            "standby": {"43": {"user_id": 43, "mention": "<@43>", "roles": ["Tank"]}},
+        }
+        for kind in ("early", "start", "manual"):
+            with self.subTest(kind=kind):
+                channel = SimpleNamespace(guild=self.guild, send=AsyncMock())
+                await reminders.send_reminder(channel, raid, kind)
+                content = channel.send.await_args.args[0]
+                allowed = channel.send.await_args.kwargs["allowed_mentions"]
+                self.assertNotIn(self.role.mention, content)
+                self.assertNotIn("@everyone", content)
+                self.assertFalse(allowed.roles)
+                self.assertFalse(allowed.everyone)
+                self.assertEqual([user.id for user in allowed.users], [42, 43])
 
 
 class NotificationSecurityTests(unittest.IsolatedAsyncioTestCase):

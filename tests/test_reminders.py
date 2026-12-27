@@ -106,18 +106,24 @@ class StartReminderTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(ids), len(set(ids)))
         self.assertTrue({42, 43, 44, 102} <= set(ids))
 
-    def test_full_or_locked_roster_pings_only_signed_players(self):
+    async def test_full_or_locked_roster_sends_only_signed_pings(self):
         for state in ("full", "locked"):
             raid = self.raid()
             self.fill_except(raid, set() if state == "full" else {"MT"})
             raid["locked"] = state == "locked"
             raid["standby"] = {"42": player(42, ["Tank"])}
-            self.assertEqual(roster.standby_to_ping(raid), [])
+            signed = [p["user_id"] for p in raid["signups"].values()]
             for kind in KINDS:
                 with self.subTest(state=state, kind=kind):
-                    text = roster.reminder_text(raid, kind, self.now, standby_players=[], include_signed_players=True)
-                    self.assertNotIn("<@42>", text)
-                    self.assertNotIn("Choose a role and job", text)
+                    channel = ReminderChannel()
+                    with patch.object(scheduling, "utc_timestamp", return_value=self.now):
+                        await reminders.send_reminder(channel, raid, kind)
+                    [(content, kwargs, _)] = channel.sent
+                    self.assertNotIn("<@42>", content)
+                    self.assertNotIn("Choose a role and job", content)
+                    for user_id in signed:
+                        self.assertIn(f"<@{user_id}>", content)
+                    self.assertEqual([u.id for u in kwargs["allowed_mentions"].users], signed)
 
     async def test_early_reminder_pings_standby_and_shows_countdown_once(self):
         raid = self.raid(scheduled_at=self.now + 86400)
