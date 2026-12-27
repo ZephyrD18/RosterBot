@@ -174,24 +174,31 @@ class JobChoiceTests(unittest.IsolatedAsyncioTestCase):
             await db.execute("UPDATE signups SET cleanup_pending = 1, locked = 1 WHERE signup_message_id = 123")
             await db.commit()
         await view.resign_callback(self.event)
-        self.assertIn("awaiting cleanup", self.event.followup.send.await_args.args[0])
+        self.assertIn("being deleted", self.event.followup.send.await_args.args[0])
         self.assertIn("MT", (await storage.fetch_signup(123))["signups"])
         view.stop()
 
-    async def test_role_and_standby_buttons_report_pending_cleanup_before_the_lock(self):
+    async def test_buttons_report_pending_cleanup_before_the_lock(self):
         view = views.RaidSignupView(self.raid)
         async with aiosqlite.connect(storage.DB_PATH) as db:
             await db.execute("UPDATE signups SET cleanup_pending = 1, locked = 1 WHERE signup_message_id = 123")
             await db.commit()
-        for name, click in (
-            ("role", lambda: view.handle_role(self.event, "OT", "Off Tank")),
-            ("standby", lambda: view.standby_callback(self.event)),
+        mount = views.MountNeedView(123, 42)
+        pending = "This raid is being deleted; role cleanup is pending."
+        unavailable = "This raid is being deleted or is unavailable."
+        for name, click, expected in (
+            ("role", lambda: view.handle_role(self.event, "OT", "Off Tank"), pending),
+            ("standby", lambda: view.standby_callback(self.event), pending),
+            ("resign", lambda: view.resign_callback(self.event), pending),
+            ("mount", lambda: view.mount_callback(self.event), pending),
+            ("mount answer", lambda: mount.set_mount_status(self.event, True), pending),
+            ("job", lambda: view.job_callback(self.event), unavailable),
+            ("ready", lambda: view.ready_callback(self.event), unavailable),
         ):
             with self.subTest(button=name):
                 await click()
-                self.assertEqual(
-                    self.event.followup.send.await_args.args[0], "This raid is completed or awaiting cleanup.",
-                )
+                self.assertEqual(self.event.followup.send.await_args.args[0], expected)
+        mount.stop()
         saved = await storage.fetch_signup(123)
         self.assertEqual((set(saved["signups"]), saved["standby"]), ({"MT"}, {}))
         view.stop()

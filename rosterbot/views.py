@@ -170,7 +170,7 @@ class MountNeedView(PickerView):
                 return
 
             if roster.raid_is_closed(raid):
-                await interaction.followup.send("This raid is completed or awaiting cleanup.", ephemeral=True)
+                await interaction.followup.send("This raid is being deleted; role cleanup is pending.", ephemeral=True)
                 return
 
             updated = False
@@ -432,7 +432,7 @@ class RaidSignupView(ErrorHandledView):
         await interaction.response.defer(ephemeral=True, thinking=True)
         raid = await storage.fetch_signup(self.signup_message_id)
         if roster.raid_is_closed(raid):
-            await interaction.followup.send("This raid is completed or unavailable.", ephemeral=True)
+            await interaction.followup.send("This raid is being deleted or is unavailable.", ephemeral=True)
             return
         if raid["locked"]:
             await interaction.followup.send("This roster is locked.", ephemeral=True)
@@ -458,7 +458,7 @@ class RaidSignupView(ErrorHandledView):
         await interaction.response.defer(ephemeral=True, thinking=True)
         raid = await storage.fetch_signup(self.signup_message_id)
         if roster.raid_is_closed(raid):
-            await interaction.followup.send("This raid is completed or unavailable.", ephemeral=True)
+            await interaction.followup.send("This raid is being deleted or is unavailable.", ephemeral=True)
             return
         if not raid.get("ready_check_started_at") or not roster.user_is_signed_up(raid, interaction.user.id):
             await interaction.followup.send("Ready checks are available to signed players after a leader starts one.", ephemeral=True)
@@ -476,7 +476,7 @@ class RaidSignupView(ErrorHandledView):
             return
 
         if roster.raid_is_closed(raid):
-            await interaction.followup.send("This raid is completed or awaiting cleanup.", ephemeral=True)
+            await interaction.followup.send("This raid is being deleted; role cleanup is pending.", ephemeral=True)
             return
 
         if not roster.user_is_signed_up(raid, interaction.user.id) and str(interaction.user.id) not in raid["standby"]:
@@ -504,7 +504,7 @@ class RaidSignupView(ErrorHandledView):
                 return
 
             if roster.raid_is_closed(raid):
-                await interaction.followup.send("This raid is completed or awaiting cleanup.", ephemeral=True)
+                await interaction.followup.send("This raid is being deleted; role cleanup is pending.", ephemeral=True)
                 return
 
             if raid["locked"]:
@@ -574,7 +574,7 @@ class RaidSignupView(ErrorHandledView):
             return
 
         if roster.raid_is_closed(raid):
-            await interaction.followup.send("This raid is completed or awaiting cleanup.", ephemeral=True)
+            await interaction.followup.send("This raid is being deleted; role cleanup is pending.", ephemeral=True)
             return
 
         if raid["locked"]:
@@ -607,7 +607,7 @@ class RaidSignupView(ErrorHandledView):
                 return
 
             if roster.raid_is_closed(raid):
-                await interaction.followup.send("This raid is completed or awaiting cleanup.", ephemeral=True)
+                await interaction.followup.send("This raid is being deleted; role cleanup is pending.", ephemeral=True)
                 return
 
             if raid["locked"]:
