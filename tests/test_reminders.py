@@ -321,7 +321,7 @@ class StartReminderTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(saved["start_reminder_message_ids"], [])
         self.assertTrue(saved["reminders_sent"]["automatic"])
 
-    async def test_partial_batch_failure_rolls_back_posts_and_retries_all_matching_players(self):
+    async def test_partial_batch_failure_rolls_back_posts_and_retries_all_players(self):
         raid = self.raid()
         ids = list(range(10000, 10125))
         raid["standby"] = {str(user_id): player(user_id, ["Tank"]) for user_id in ids}
