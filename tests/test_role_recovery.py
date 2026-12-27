@@ -287,6 +287,57 @@ class RoleRecoveryTests(unittest.IsolatedAsyncioTestCase):
             await self.retry_due(at, ready=False)
         self.assertEqual(len(await self.pending()), 1)
 
+    async def test_blocked_assignment_is_saved_and_applied_once_the_role_is_clean(self):
+        self.role._permissions = discord.Permissions(manage_roles=True).value
+        self.assertIn("cannot grant", await roles.add_raid_role(self.member, self.raid))
+        self.assertEqual([(row["role_id"], row["action"]) for row in await self.pending()], [(10, "add")])
+        self.assertIn("manager", (await self.retry())[0])
+        self.member.add_roles.assert_not_awaited()
+        self.role._permissions = 0
+        self.assertEqual(await self.retry(), [])
+        self.member.add_roles.assert_awaited_once()
+        self.assertEqual(await self.pending(), [])
+
+    async def test_unverified_roster_wait_does_not_add_backoff(self):
+        await roles.queue_role_update(1, 42, 10, "Raid", "add", "Joined raid")
+        with patch.object(roles, "member_needs_raid_role", new=AsyncMock(return_value=None)):
+            warnings = await self.retry_due(1_000_000, guild=self.guild)
+        self.assertIn("waiting", warnings[0])
+        saved = (await self.pending())[0]
+        self.assertEqual((saved["attempts"], saved["next_attempt_at"], saved["failing_since"]), (0, 0, None))
+
+    async def test_unverified_replacement_wait_does_not_add_backoff(self):
+        await roles.queue_role_update(1, 42, 10, "Raid", "remove", "Left raid", replacement_role_id=11)
+        self.guild.roles.append(self.make_role(11, "New Raid"))
+        with patch.object(roles, "member_needs_raid_role", new=AsyncMock(side_effect=[False, None])):
+            warnings = await self.retry_due(1_000_000, guild=self.guild)
+        self.assertIn("waiting", warnings[0])
+        saved = (await self.pending())[0]
+        self.assertEqual((saved["attempts"], saved["next_attempt_at"]), (0, 0))
+
+    async def test_old_role_wait_follows_the_replacement_retry_time(self):
+        replacement = self.make_role(11, "New Raid")
+        self.guild.roles.append(replacement)
+        self.raid.update(raid_role_id=11, raid_role_name="New Raid")
+        await storage.save_raid_state(self.raid)
+        await roles.queue_role_change(self.guild, 42, replacement, self.role, self.raid)
+        self.member.add_roles.side_effect = self.http_error()
+        await self.retry_due(1_000_000, guild=self.guild)
+        old, new = await self.pending()
+        self.assertEqual((old["attempts"], old["next_attempt_at"]), (0, 1_000_060))
+        self.assertEqual((new["attempts"], new["next_attempt_at"]), (1, 1_000_060))
+        self.member.add_roles.side_effect = None
+        self.assertEqual(await self.retry_due(1_000_060, guild=self.guild), [])
+        self.member.remove_roles.assert_awaited_once()
+        self.assertEqual(await self.pending(), [])
+
+    async def test_deleted_configured_role_asks_a_manager_to_pick_one(self):
+        self.guild.roles = []
+        warning = await roles.add_raid_role(self.member, self.raid)
+        self.assertIn("was deleted", warning)
+        self.assertIn("/raidrole", warning)
+        self.assertNotIn("could not find", warning)
+
     async def test_repair_command_requires_manager_permissions(self):
         event, _ = interaction()
         event.permissions = discord.Permissions.none()

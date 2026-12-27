@@ -35,11 +35,15 @@ def raid_role_for_guild(guild: discord.Guild | None, raid: dict):
 async def add_raid_role(member: discord.Member, raid: dict) -> str | None:
     role = raid_role_for_guild(member.guild, raid)
     if role is None:
+        if raid.get("raid_role_id") is not None:
+            return "The configured raid role was deleted. A manager must pick a new one with `/raidrole`."
         return f"I could not find a Discord role named `{raid.get('raid_role_name') or DEFAULT_RAID_ROLE_NAME}`."
 
     async with client.get_role_lock(member.id, role.id):
         warning = raid_role_safety_error(role)
         if warning:
+            # The retry re-checks safety, so this stays blocked until the role is clean.
+            await save_role_update(member.guild.id, member.id, role.id, role.name, "add", f"Signed up for {roster.raid_title(raid)}")
             return warning
         try:
             # Atomic role endpoints are idempotent; cached member roles can be stale.
@@ -170,8 +174,8 @@ async def retry_pending_role_updates(guild_id: int | None = None, *, due_at: int
 
 async def retry_role_update(update: dict) -> str | None:
     async with client.get_role_lock(update["user_id"], update["role_id"]):
-        warning = await apply_role_update(update)
-        if warning:
+        warning, failed = await apply_role_update(update)
+        if failed:
             await defer_role_update(update)
     return warning
 
@@ -203,10 +207,11 @@ async def defer_role_update(update: dict) -> None:
         await db.commit()
 
 
-async def apply_role_update(update: dict) -> str | None:
+async def apply_role_update(update: dict) -> tuple[str | None, bool]:
+    """Apply one saved update; return its warning and whether it failed and should back off."""
     guild = client.bot.get_guild(update["guild_id"])
     if guild is None:
-        return "Role updates remain saved because I cannot access the server."
+        return "Role updates remain saved because I cannot access the server.", True
     async with storage.connect_db() as db:
         key = (update["guild_id"], update["user_id"], update["role_id"])
         async with db.execute(
@@ -214,41 +219,48 @@ async def apply_role_update(update: dict) -> str | None:
         ) as cursor:
             current = await cursor.fetchone()
         if current is None:
-            return None
+            return None, False
         update = dict(current)
         role = guild.get_role(update["role_id"])
         if role is not None:
             warning = raid_role_safety_error(role)
             if warning:
-                return f"A server manager must review a pending role update. {warning}"
+                return f"A server manager must review a pending role update. {warning}", True
             needed = await member_needs_raid_role(guild, update["user_id"], role)
             if needed is None:
-                return "A role update is waiting until another saved roster can be verified."
+                return "A role update is waiting until another saved roster can be verified.", False
             replacement_id = update["replacement_role_id"]
             if not needed and replacement_id:
                 replacement = guild.get_role(replacement_id)
                 replacement_needed = await member_needs_raid_role(guild, update["user_id"], replacement) if replacement else False
                 if replacement_needed is None:
-                    return "Old role cleanup is waiting until the replacement roster can be verified."
+                    return "Old role cleanup is waiting until the replacement roster can be verified.", False
                 if replacement_needed:
                     async with db.execute(
-                        "SELECT 1 FROM role_retries WHERE guild_id = ? AND user_id = ? AND role_id = ?",
+                        "SELECT next_attempt_at FROM role_retries WHERE guild_id = ? AND user_id = ? AND role_id = ?",
                         (guild.id, update["user_id"], replacement_id),
                     ) as cursor:
-                        if await cursor.fetchone():
-                            return "Old role cleanup is waiting for the replacement role assignment."
+                        assignment = await cursor.fetchone()
+                    if assignment:
+                        # Wait with the assignment instead of building up this update's own backoff.
+                        await db.execute(
+                            "UPDATE role_retries SET next_attempt_at = ? WHERE guild_id = ? AND user_id = ? AND role_id = ?",
+                            (assignment["next_attempt_at"], *key),
+                        )
+                        await db.commit()
+                        return "Old role cleanup is waiting for the replacement role assignment.", False
             try:
                 member = await client.fetch_guild_member(guild, update["user_id"])
                 if member is not None:
                     action = member.add_roles if needed else member.remove_roles
                     await action(role, reason=update["reason"])
             except discord.HTTPException:
-                return "Discord could not complete a saved role update; it will retry automatically."
+                return "Discord could not complete a saved role update; it will retry automatically.", True
         await db.execute(
             "DELETE FROM role_retries WHERE guild_id = ? AND user_id = ? AND role_id = ?", key,
         )
         await db.commit()
-    return None
+    return None, False
 
 
 def raid_role_safety_error(role: discord.Role) -> str | None:

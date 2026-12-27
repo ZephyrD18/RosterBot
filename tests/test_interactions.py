@@ -89,7 +89,8 @@ class RoleSafetyTests(unittest.IsolatedAsyncioTestCase):
             with self.subTest(permission=permission):
                 event, role = interaction()
                 role._permissions = discord.Permissions(**{permission: True}).value
-                warning = await roles.add_raid_role(event.user, raid())
+                with patch.object(roles, "save_role_update", new=AsyncMock()):
+                    warning = await roles.add_raid_role(event.user, raid())
                 self.assertIn("cannot grant", warning)
                 event.user.add_roles.assert_not_awaited()
 

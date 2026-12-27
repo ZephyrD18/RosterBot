@@ -46,7 +46,8 @@ class RoleSecurityTests(unittest.IsolatedAsyncioTestCase):
         for permission in ("manage_messages", "manage_channels", "manage_roles", "manage_webhooks", "manage_threads", "mention_everyone"):
             with self.subTest(permission=permission):
                 self.channel_with_overwrite(**{permission: True, "view_channel": True})
-                warning = await roles.add_raid_role(self.member, self.raid)
+                with patch.object(roles, "save_role_update", new=AsyncMock()):
+                    warning = await roles.add_raid_role(self.member, self.raid)
                 self.assertIn("channel-specific", warning)
         self.member.add_roles.assert_not_awaited()
 
@@ -74,7 +75,7 @@ class RoleSecurityTests(unittest.IsolatedAsyncioTestCase):
     async def test_missing_pinned_role_never_assigns_or_removes_same_named_role(self):
         self.raid["raid_role_id"] = 11
         self.assertIsNone(roles.raid_role_for_guild(self.guild, self.raid))
-        self.assertIn("could not find", await roles.add_raid_role(self.member, self.raid))
+        self.assertIn("was deleted", await roles.add_raid_role(self.member, self.raid))
         self.assertIsNone(await roles.remove_raid_role(self.member, self.raid))
         self.member.add_roles.assert_not_awaited()
         self.member.remove_roles.assert_not_awaited()
