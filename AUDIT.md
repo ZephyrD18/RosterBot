@@ -47,17 +47,18 @@ Rejected, with reasons:
 - The second start-time check in reminder processing stays: the start can pass while the channel is being fetched.
 - The hand-built standby entry stays: the shared player helper produces different fields.
 
-Verification: **265 tests pass** on Python 3.14.9 and on Python 3.12.10, where installing from the hashed lock with
+Verification: **267 tests pass** on Python 3.14.9 and on Python 3.12.10, where installing from the hashed lock with
 `--require-hashes` and `pip check` succeed. Ruff `E9,F,B,ASYNC` passes. `bot.py` stops with a clear error without
 `DISCORD_TOKEN` and fails to import without the `rosterbot/` folder, and the package registers exactly 16 commands, all of
 which serialize. A copy of the existing database was upgraded twice and loaded with the same number of signup rows.
-`bot.py` and the package total 3,618 lines, against 3,611 in the single file when the restructure began.
+`bot.py` and the package total 3,604 lines, against 3,611 in the single file when the restructure began.
 
 Remaining: a partly failed `/deleteroster` leaves the roster active until a manager retries or it expires two hours after
 its start. A reminder that keeps failing, for example without Send Messages, is retried and logged on every pass until its
 window ends. A legacy roster with no server ID, a deleted channel and no start time can keep a role removal waiting,
 retried and logged every minute. If a step fails after a signup is saved, the user sees "Something went wrong" although
-the change was kept. Live Discord delivery, rate limits, reconnects and the hosted runtime were not exercised.
+the change was kept. The two roster repair functions still catch only Discord errors, so a network error there shows the
+generic error. Live Discord delivery, rate limits, reconnects and the hosted runtime were not exercised.
 
 ---
 
