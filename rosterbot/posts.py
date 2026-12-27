@@ -297,6 +297,11 @@ async def create_raid(
                     roles=[announcement_role],
                     replied_user=False,
                 )
+                if not announcement_role.mentionable and not interaction.app_permissions.mention_everyone:
+                    setup_warnings.append(
+                        f"I do not have Mention Everyone in this channel, so `{announcement_role.name}` "
+                        "will not be pinged."
+                    )
             else:
                 setup_warnings.append(f"I could not find a role named `{DEFAULT_NOTIFY_ROLE_NAME}` to ping.")
 

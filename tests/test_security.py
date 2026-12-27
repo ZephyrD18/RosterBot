@@ -109,6 +109,7 @@ class NotificationSecurityTests(unittest.IsolatedAsyncioTestCase):
             guild=self.guild, channel_id=789,
             channel=SimpleNamespace(send=AsyncMock(side_effect=messages)),
             permissions=discord.Permissions(manage_messages=True),
+            app_permissions=discord.Permissions(mention_everyone=True),
             followup=SimpleNamespace(send=AsyncMock()),
         )
 
@@ -146,6 +147,19 @@ class NotificationSecurityTests(unittest.IsolatedAsyncioTestCase):
         insert = await self.create()
         insert.assert_awaited_once()
         self.assertEqual(self.event.channel.send.await_count, 2)
+
+    async def test_setup_warns_when_the_bot_cannot_ping_a_nonmentionable_role(self):
+        self.event.permissions.mention_everyone = True
+        self.event.app_permissions = discord.Permissions.none()
+        insert = await self.create()
+        insert.assert_awaited_once()
+        self.assertEqual(self.event.channel.send.await_count, 2)
+        self.assertIn("will not be pinged", self.event.followup.send.await_args.args[0])
+
+    async def test_no_ping_warning_when_the_bot_can_mention_the_role(self):
+        self.event.permissions.mention_everyone = True
+        await self.create()
+        self.assertNotIn("will not be pinged", self.event.followup.send.await_args.args[0])
 
     async def test_everyone_is_rejected_even_with_mention_permission(self):
         self.role = make_role(self.guild, 1, "@everyone", mentionable=True)
