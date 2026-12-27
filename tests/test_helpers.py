@@ -13,6 +13,33 @@ class HelperTests(unittest.TestCase):
         self.assertEqual(bot.resolve_log_level("debug"), logging.DEBUG)
         self.assertEqual(bot.resolve_log_level("VERBOSE"), logging.INFO)
         self.assertEqual(bot.resolve_log_level(None), logging.INFO)
+        self.assertEqual(bot.resolve_log_level(""), logging.INFO)
+        self.assertEqual(bot.resolve_log_level(" debug "), logging.DEBUG)
+
+    def start_bot(self, level):
+        with (
+            patch.dict("os.environ", {"LOG_LEVEL": level, "DISCORD_TOKEN": "test-token"}),
+            patch.object(bot.logging, "basicConfig") as configure,
+            patch.object(bot.bot, "run") as run,
+        ):
+            bot.main()
+        return configure, run
+
+    def test_blank_log_level_is_unset_and_does_not_warn(self):
+        for level, expected in (("", logging.INFO), ("  ", logging.INFO), (" debug ", logging.DEBUG)):
+            with self.subTest(level=level), self.assertNoLogs("rosterbot", level="WARNING"):
+                configure, _ = self.start_bot(level)
+                self.assertEqual(configure.call_args.kwargs["level"], expected)
+
+    def test_unknown_log_level_warns_once_and_uses_info(self):
+        with self.assertLogs("rosterbot", level="WARNING") as logs:
+            configure, _ = self.start_bot("verbose")
+        self.assertEqual(configure.call_args.kwargs["level"], logging.INFO)
+        self.assertEqual(len(logs.output), 1)
+
+    def test_discord_does_not_add_its_own_log_handler(self):
+        _, run = self.start_bot("info")
+        run.assert_called_once_with("test-token", log_handler=None)
 
     def test_decoders_tolerate_malformed_saved_values(self):
         for raw in (None, "", "{", "[]", "null", 42):
