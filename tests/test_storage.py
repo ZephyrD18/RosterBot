@@ -262,7 +262,7 @@ class StorageTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(process.await_count, 2)
 
-    async def test_deleting_raid_stops_its_persistent_view(self):
+    async def test_finishing_raid_cleanup_stops_its_persistent_view(self):
         raid = make_raid()
         await storage.insert_raid(raid)
         view = views.RaidSignupView(raid)
@@ -273,6 +273,55 @@ class StorageTests(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn(view, client_module.bot.persistent_views)
         finally:
             view.stop()
+
+    def register_view(self, raid):
+        view = views.RaidSignupView(raid)
+        client_module.bot.add_view(view, message_id=raid["signup_message_id"])
+        self.addCleanup(view.stop)
+        return view
+
+    # Role removal fails in the two tests below, so only the pending mark can have stopped the view.
+    async def test_delete_command_stops_the_view_when_role_cleanup_has_to_wait(self):
+        raid = make_raid()
+        await storage.insert_raid(raid)
+        view = self.register_view(raid)
+        event = SimpleNamespace(channel=object(), guild=object())
+        with (
+            patch.object(posts_module, "delete_raid_messages", new=AsyncMock(return_value=True)),
+            patch.object(roles, "remove_all_raid_roles", new=AsyncMock(return_value=["Discord unavailable"])),
+        ):
+            deleted, _ = await posts_module.delete_raid_for_command(event, raid)
+        self.assertFalse(deleted)
+        self.assertTrue(view.is_finished())
+
+    async def test_expired_raid_stops_the_view_when_role_cleanup_has_to_wait(self):
+        now = 1_000_000
+        raid = make_raid(scheduled_at=now - 7200)
+        await storage.insert_raid(raid)
+        view = self.register_view(raid)
+        channel = SimpleNamespace(guild=object())
+        with (
+            patch.object(client_module, "fetch_raid_channel", new=AsyncMock(return_value=channel)),
+            patch.object(posts_module, "delete_raid_messages", new=AsyncMock(return_value=True)),
+            patch.object(roles, "remove_all_raid_roles", new=AsyncMock(return_value=["Discord unavailable"])),
+            self.assertLogs("rosterbot", level="WARNING"),
+        ):
+            await self.run_reminders(now)
+        self.assertIsNotNone(await storage.fetch_signup(123))
+        self.assertTrue(view.is_finished())
+
+    async def test_dropping_a_departed_server_raid_stops_its_view(self):
+        now = 10_000_000
+        raid = make_raid() | {"guild_id": 1}
+        await storage.insert_raid(raid)
+        view = self.register_view(raid)
+        with (
+            patch.object(client_module, "bot_left_guild", return_value=True),
+            self.assertLogs("rosterbot", level="INFO"),
+        ):
+            await reminders.defer_raid_cleanup(raid | {"cleanup_failing_since": now - 7 * 24 * 60 * 60}, now)
+        self.assertIsNone(await storage.fetch_signup(123))
+        self.assertTrue(view.is_finished())
 
     async def test_automatic_deletion_marks_members_pending_before_role_removal(self):
         now = 1_000_000
