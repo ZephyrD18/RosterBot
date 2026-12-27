@@ -240,7 +240,7 @@ async def fetch_raids_for_role(role_id: int, role_name: str):
 async def fetch_scheduled_raids(now: int):
     return await fetch_raids(
         "cleanup_pending = 1 OR scheduled_at <= ?",
-        (now + REMINDER_WINDOWS[0][0] + REMINDER_SELECTION_GRACE_SECONDS,),
+        (now + REMINDER_WINDOWS[0] + REMINDER_SELECTION_GRACE_SECONDS,),
     )
 
 

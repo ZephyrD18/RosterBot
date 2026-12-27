@@ -80,12 +80,7 @@ def compatible_jobs(role_key: str) -> tuple[str, ...]:
     return next((JOB_GROUPS[role.job_group] for role in ROLES if role.key == role_key), ())
 
 
-REMINDER_WINDOWS = [
-    (24 * 60 * 60, "24 hours"),
-    (12 * 60 * 60, "12 hours"),
-    (8 * 60 * 60, "8 hours"),
-    (6 * 60 * 60, "6 hours"),
-]
+REMINDER_WINDOWS = [24 * 60 * 60, 12 * 60 * 60, 8 * 60 * 60, 6 * 60 * 60]
 FIVE_MINUTE_REMINDER_SECONDS = 5 * 60
 REMINDER_SELECTION_GRACE_SECONDS = 60
 RAID_CLEANUP_SECONDS = 2 * 60 * 60

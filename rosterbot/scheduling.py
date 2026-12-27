@@ -135,7 +135,7 @@ def choose_reminder_offset(scheduled_at: int, current_time: int | None = None) -
     if current_time is None:
         current_time = now()
     seconds_until_raid = scheduled_at - current_time
-    for seconds_before, _ in REMINDER_WINDOWS:
+    for seconds_before in REMINDER_WINDOWS:
         if seconds_until_raid + REMINDER_SELECTION_GRACE_SECONDS >= seconds_before:
             return seconds_before
     return None
