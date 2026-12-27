@@ -5,10 +5,12 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
+import aiohttp
 import aiosqlite
 import discord
 
-from rosterbot import client, config, posts, reminders, roles, roster, scheduling, storage
+from rosterbot import client, commands, config, posts, reminders, roles, roster, scheduling, storage
+from test_interactions import interaction
 from test_storage import make_raid
 
 
@@ -500,3 +502,74 @@ class StartReminderTests(unittest.IsolatedAsyncioTestCase):
                 await asyncio.gather(task, return_exceptions=True)
         self.assertTrue(self.channel.messages[1000].deleted)
         self.assertEqual((await storage.fetch_signup(123))["start_reminder_message_ids"], [])
+
+class ReminderFailureTests(unittest.IsolatedAsyncioTestCase):
+    asyncSetUp = StartReminderTests.asyncSetUp
+    asyncTearDown = StartReminderTests.asyncTearDown
+    raid = StartReminderTests.raid
+    process = StartReminderTests.process
+
+    async def test_unsaved_early_reminder_is_deleted(self):
+        await storage.insert_raid(self.raid(scheduled_at=self.now + 86400) | {"reminder_offset": 86400})
+        failure = AsyncMock(side_effect=aiosqlite.OperationalError("database is locked"))
+        with patch.object(storage, "save_reminder_state", new=failure), \
+             self.assertRaises(aiosqlite.OperationalError):
+            await self.process(self.now)
+        [(_, _, message)] = self.channel.sent
+        self.assertTrue(message.deleted)
+
+    def two_batch_raid(self, **changes):
+        return self.raid(**changes) | {"standby": {str(n): player(n, ["Tank"]) for n in range(1000, 1100)}}
+
+    def fail_second_send(self, error, *, delete_error=None):
+        send = self.channel.send
+
+        async def flaky_send(content=None, **kwargs):
+            if self.channel.sent:
+                raise error
+            message = await send(content, **kwargs)
+            message.error = delete_error
+            return message
+
+        self.channel.send = flaky_send
+
+    async def test_network_errors_roll_back_sent_batches(self):
+        for error in (aiohttp.ServerDisconnectedError(), asyncio.TimeoutError()):
+            with self.subTest(error=type(error).__name__):
+                self.channel = ReminderChannel()
+                self.fail_second_send(error)
+                with self.assertLogs("rosterbot", level="ERROR"), \
+                     self.assertRaises(reminders.ReminderDeliveryError) as caught:
+                    await reminders.send_reminder(self.channel, self.two_batch_raid(), "manual")
+                self.assertEqual(caught.exception.leftover_ids, [])
+                self.assertTrue(self.channel.sent[0][2].deleted)
+
+    async def test_network_error_during_rollback_counts_as_leftover(self):
+        self.fail_second_send(aiohttp.ServerDisconnectedError(), delete_error=aiohttp.ServerDisconnectedError())
+        with self.assertLogs("rosterbot", level="ERROR"), \
+             self.assertRaises(reminders.ReminderDeliveryError) as caught:
+            await reminders.send_reminder(self.channel, self.two_batch_raid(), "manual")
+        self.assertEqual(caught.exception.leftover_ids, [1000])
+
+    async def test_early_reminder_logs_messages_it_could_not_remove(self):
+        await storage.insert_raid(self.two_batch_raid(scheduled_at=self.now + 86400))
+        failure = discord.HTTPException(SimpleNamespace(status=500, reason="Test"), "Unavailable")
+        self.fail_second_send(failure, delete_error=failure)
+        with self.assertLogs("rosterbot", level="WARNING") as logs:
+            await self.process(self.now)
+        warnings = [record.getMessage() for record in logs.records if record.levelname == "WARNING"]
+        self.assertTrue(any("1000" in line and "789" in line for line in warnings), warnings)
+
+    async def test_manual_reminder_reports_messages_it_could_not_remove(self):
+        await storage.insert_raid(self.two_batch_raid(scheduled_at=self.now + 86400))
+        failure = discord.HTTPException(SimpleNamespace(status=500, reason="Test"), "Unavailable")
+        self.fail_second_send(failure, delete_error=failure)
+        event, _ = interaction()
+        event.channel = self.channel
+        with self.assertLogs("rosterbot", level="ERROR"):
+            await commands.remindraid.callback(event, "123")
+        reply = event.followup.send.await_args.args[0]
+        self.assertIn("could not be removed", reply)
+        self.assertIn("by hand", reply)
+        self.assertNotIn("removed what was sent", reply)
+

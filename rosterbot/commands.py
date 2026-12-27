@@ -248,12 +248,18 @@ async def remindraid(interaction: discord.Interaction, signup_message_id: str | 
             return
         try:
             await reminders.send_reminder(interaction.channel, raid, "manual")
-        except reminders.ReminderDeliveryError:
-            await interaction.followup.send(
-                "I could not post the whole reminder, so I removed what was sent. "
-                "Check my channel permissions and try again.",
-                ephemeral=True,
-            )
+        except reminders.ReminderDeliveryError as error:
+            if error.leftover_ids:
+                message = (
+                    "I could not post the whole reminder, and some reminder messages could not be removed. "
+                    "Delete them by hand, check my channel permissions, and try again."
+                )
+            else:
+                message = (
+                    "I could not post the whole reminder, so I removed what was sent. "
+                    "Check my channel permissions and try again."
+                )
+            await interaction.followup.send(message, ephemeral=True)
             return
     await interaction.followup.send("Reminder sent.", ephemeral=True)
 

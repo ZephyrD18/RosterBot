@@ -1,5 +1,7 @@
+import asyncio
 import logging
 
+import aiohttp
 import aiosqlite
 import discord
 
@@ -9,6 +11,9 @@ from .config import DEFAULT_NOTIFY_ROLE_NAME, DEFAULT_RAID_ROLE_NAME, DEFAULT_TI
 
 logger = logging.getLogger(__name__)
 
+# What a Discord request raises when it fails; discord.py does not wrap every network error.
+REQUEST_ERRORS = (discord.HTTPException, aiohttp.ClientError, asyncio.TimeoutError)
+
 
 async def delete_created_messages(messages: list[discord.Message], reason: str) -> list[int]:
     leftover_ids = []
@@ -17,7 +22,7 @@ async def delete_created_messages(messages: list[discord.Message], reason: str) 
             await message.delete()
         except discord.NotFound:
             pass
-        except discord.HTTPException:
+        except REQUEST_ERRORS:
             logger.exception("Could not roll back message %s after %s", message.id, reason)
             leftover_ids.insert(0, message.id)
     return leftover_ids

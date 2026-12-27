@@ -37,7 +37,7 @@ async def send_reminder(channel, raid: dict, kind: str, *, deadline: int | None 
                 roster.reminder_text(raid, kind, current_time, standby_players=standby_players, include_signed_players=first),
                 allowed_mentions=roster.mentions_for([*signed, *standby_players] if first else standby_players),
             ))
-        except discord.HTTPException as error:
+        except posts.REQUEST_ERRORS as error:
             logger.exception("Could not send %s reminder for %s", kind, raid["signup_message_id"])
             raise ReminderDeliveryError(await posts.delete_created_messages(sent, f"failed {kind} reminder")) from error
     return sent
@@ -190,12 +190,21 @@ async def process_due_raid(signup_message_id: int):
             return
 
         try:
-            await send_reminder(channel, raid, "early")
-        except ReminderDeliveryError:
+            created_messages = await send_reminder(channel, raid, "early")
+        except ReminderDeliveryError as error:
+            if error.leftover_ids:
+                logger.warning(
+                    "Could not remove partial reminder messages %s in channel %s for raid %s; delete them by hand",
+                    error.leftover_ids, raid["channel_id"], signup_message_id,
+                )
             return
 
         raid["reminders_sent"]["automatic"] = True
-        await storage.save_reminder_state(raid)
+        try:
+            await storage.save_reminder_state(raid)
+        except aiosqlite.Error:
+            await posts.delete_created_messages(created_messages, "early reminder save failure")
+            raise
 
 
 async def defer_raid_cleanup(raid: dict, now: int) -> None:
