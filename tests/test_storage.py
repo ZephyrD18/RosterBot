@@ -94,6 +94,12 @@ class StorageTests(unittest.IsolatedAsyncioTestCase):
             async with db.execute("SELECT role_restrictions, waitlist FROM signups") as cursor:
                 self.assertEqual(await cursor.fetchone(), (1, "saved legacy data"))
 
+    async def test_every_connection_sets_the_busy_timeout(self):
+        with patch.object(aiosqlite, "connect", wraps=aiosqlite.connect) as connect:
+            async with storage.connect_db():
+                pass
+        connect.assert_called_once_with(storage.DB_PATH, timeout=5)
+
     async def test_latest_signup_is_scoped_to_channel(self):
         for message_id in (123, 124, 125):
             raid = make_raid(message_id)

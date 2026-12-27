@@ -18,7 +18,7 @@ DB_PATH = str(Path(os.getenv("ROSTERBOT_DB_PATH", "raids.db")).expanduser())
 
 @asynccontextmanager
 async def connect_db():
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with aiosqlite.connect(DB_PATH, timeout=5) as db:
         db.row_factory = aiosqlite.Row
         yield db
 
@@ -38,7 +38,6 @@ async def init_db():
     Path(DB_PATH).parent.mkdir(parents=True, exist_ok=True)
     async with connect_db() as db:
         await db.execute("PRAGMA journal_mode=WAL")
-        await db.execute("PRAGMA busy_timeout=5000")
         await db.execute(
             """
             CREATE TABLE IF NOT EXISTS signups (
