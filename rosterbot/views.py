@@ -118,11 +118,10 @@ class JobChoiceView(PickerView):
                 await interaction.followup.send("This job picker is closed. Use the Job button to reopen it.", ephemeral=True)
                 return
             player = raid["signups"].get(self.role_key)
-            valid_jobs = set(config.compatible_jobs(self.role_key))
             if not player or player.get("user_id") != self.user_id:
                 await interaction.followup.send("Your signup changed. Use the Job button to choose again.", ephemeral=True)
                 return
-            if job not in self.jobs or job not in valid_jobs:
+            if job not in self.jobs:
                 await interaction.followup.send("That job does not fit your selected role.", ephemeral=True)
                 return
             player["job"] = job
@@ -295,9 +294,6 @@ class StandbyRoleView(ErrorHandledView):
             return
 
         await interaction.response.defer(ephemeral=True, thinking=False)
-        if role_name not in STANDBY_CHOICES:
-            await interaction.followup.send("Choose one of the available standby categories.", ephemeral=True)
-            return
         async with client.get_raid_lock(self.signup_message_id):
             raid = await self.fetch_editable_raid(interaction)
             if not raid:
@@ -375,9 +371,6 @@ class RaidSignupView(ErrorHandledView):
         self.add_mount_button()
         self.add_job_button(raid)
         self.add_ready_button(raid)
-        if roster.raid_is_closed(raid):
-            for item in self.children:
-                item.disabled = True
 
     def add_role_buttons(self, raid: dict):
         for index, role in enumerate(ROLES):
@@ -557,7 +550,7 @@ class RaidSignupView(ErrorHandledView):
                 if role_warning:
                     warnings.append(role_warning)
 
-            if not await self.refresh_messages(interaction, raid):
+            if not await update_raid_messages(interaction.channel, raid):
                 warnings.append(ROSTER_REFRESH_WARNING)
 
             if previous_role_key:
@@ -641,7 +634,7 @@ class RaidSignupView(ErrorHandledView):
                     if role_warning:
                         warnings.append(role_warning)
 
-                if not await self.refresh_messages(interaction, raid):
+                if not await update_raid_messages(interaction.channel, raid):
                     warnings.append(ROSTER_REFRESH_WARNING)
 
                 if removed_role_label and removed_from_standby:
@@ -655,13 +648,6 @@ class RaidSignupView(ErrorHandledView):
                 return
 
         await interaction.followup.send("You're not registered for any role or standby.", ephemeral=True)
-
-    async def refresh_messages(self, interaction: discord.Interaction, raid: dict) -> bool:
-        channel = interaction.channel
-        if channel is None and raid.get("channel_id"):
-            channel = client.bot.get_channel(raid["channel_id"])
-
-        return await update_raid_messages(channel, raid)
 
 
 class ReadyCheckView(PickerView):
@@ -687,9 +673,6 @@ class ReadyCheckView(PickerView):
         await interaction.response.defer(ephemeral=True, thinking=True)
         if self.is_finished():
             await interaction.followup.send("This picker is closed. Open Ready Check on the roster again.", ephemeral=True)
-            return
-        if status not in READY_STATUSES:
-            await interaction.followup.send("That ready-check choice is not available.", ephemeral=True)
             return
         async with client.get_raid_lock(self.signup_message_id):
             raid = await storage.fetch_signup(self.signup_message_id)

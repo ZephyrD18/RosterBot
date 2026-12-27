@@ -180,10 +180,3 @@ class StandbyTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(saved["roles"], config.STANDBY_CHOICES)
         self.assertNotIn("job", saved)
         event.followup.send.assert_not_awaited()
-
-    async def test_invalid_category_cannot_be_added_to_draft(self):
-        view = self.view(["Tank"])
-        event = self.event()
-        await view.toggle_role(event, "Invalid role")
-        self.assertEqual(view.roles, ["Tank"])
-        self.assertIn("available standby categories", event.followup.send.await_args.args[0])

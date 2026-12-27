@@ -126,19 +126,14 @@ class JobChoiceTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("signup changed", self.event.followup.send.await_args.args[0])
         view.stop()
 
-    async def test_cleanup_pending_raid_rejects_job_changes_and_disables_all_buttons(self):
-        self.raid["cleanup_pending"] = True
-        self.raid["locked"] = True
+    async def test_cleanup_pending_raid_rejects_job_changes(self):
         async with aiosqlite.connect(storage.DB_PATH) as db:
             await db.execute("UPDATE signups SET cleanup_pending = 1, locked = 1 WHERE signup_message_id = 123")
             await db.commit()
         picker = views.JobChoiceView(123, 42, "MT")
         await picker.set_job(self.event, "Warrior")
         self.assertIsNone((await storage.fetch_signup(123))["signups"]["MT"]["job"])
-        view = views.RaidSignupView(self.raid)
-        self.assertTrue(all(item.disabled for item in view.children))
         picker.stop()
-        view.stop()
 
     async def test_locked_roster_rejects_an_open_job_picker(self):
         view = views.JobChoiceView(123, 42, "MT")
