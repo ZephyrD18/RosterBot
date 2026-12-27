@@ -85,13 +85,30 @@ Large groups split across bounded messages, with each player mentioned once per 
 If a saved change cannot refresh the public posts, the bot reports it instead of claiming the display is current.
 Use `/repairraid` after correcting the bot's channel permissions or losing a roster post.
 
+## Project layout
+
+`bot.py` is the entry file. The rest of the code is in the `rosterbot` package; each module uses only the modules listed above it. The one exception is
+`setup_hook` in `client.py`, which imports `views.py` and `reminders.py` when the bot starts.
+
+- `config.py`: constants, the raid slot table, and job groups.
+- `scheduling.py`: the clock and Pacific-time date parsing.
+- `roster.py`: pure roster logic and message text.
+- `storage.py`: SQLite access and database upgrades.
+- `client.py`: the Discord client, command tree, and locks.
+- `roles.py`: raid-role assignment and the retry queue.
+- `views.py`: buttons and roster post refresh.
+- `posts.py`: creating, repairing, and deleting roster posts.
+- `reminders.py`: the reminder and cleanup loops.
+- `commands.py`: the 16 slash commands.
+
 ## bot-hosting.net
 
 The only source files needed to run the bot are `bot.py`, `requirements.txt`, and the `rosterbot` folder.
 
 1. Use the Python runtime; select Python 3.14 with the latest security patch if the panel offers it. Python 3.14.9 and 3.12 were tested locally; available hosting images were not inspected.
 2. Upload `bot.py`, `requirements.txt`, and the `rosterbot` folder to the deployment root, either with **Upload folder** or as a zip
-   with **Extract archive**. Repository sync is an alternative, but also copies development files.
+   with **Extract archive**. The zip's top level must hold `bot.py`, `requirements.txt`, and `rosterbot/` directly,
+   not inside another folder. Repository sync is an alternative, but also copies development files.
 3. In Startup, set **Entry File (STARTUP_FILE)** to `bot.py`. The host installs `requirements.txt` at startup.
 4. In Environment, set `DISCORD_TOKEN` and mark it secret. Start or restart the deployment and check Console.
 
@@ -104,21 +121,6 @@ GitHub sync copies the repository branch into the deployment. Files that are not
 See the [GitHub sync guide](https://bot-hosting.net/docs/guides/clone-a-github-repository).
 Remove obsolete startup overrides and let the Python runtime launch `bot.py`.
 Run one bot instance against the database; its interaction and role locks coordinate tasks within that process.
-
-## Project layout
-
-`bot.py` is the entry file. The rest of the code is in the `rosterbot` package; each module uses only the modules listed above it.
-
-- `config.py`: constants, the raid slot table, and job groups.
-- `scheduling.py`: the clock and Pacific-time date parsing.
-- `roster.py`: pure roster logic and message text.
-- `storage.py`: SQLite access and database upgrades.
-- `client.py`: the Discord client, command tree, and locks.
-- `roles.py`: raid-role assignment and the retry queue.
-- `views.py`: buttons and roster post refresh.
-- `posts.py`: creating, repairing, and deleting roster posts.
-- `reminders.py`: the reminder and cleanup loops.
-- `commands.py`: the 16 slash commands.
 
 ## Dependencies
 
