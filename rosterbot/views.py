@@ -503,12 +503,12 @@ class RaidSignupView(ErrorHandledView):
                 await interaction.followup.send("I could not find this raid signup anymore.", ephemeral=True)
                 return
 
-            if raid["locked"]:
-                await interaction.followup.send("This roster is locked.", ephemeral=True)
-                return
-
             if roster.raid_is_closed(raid):
                 await interaction.followup.send("This raid is completed or awaiting cleanup.", ephemeral=True)
+                return
+
+            if raid["locked"]:
+                await interaction.followup.send("This roster is locked.", ephemeral=True)
                 return
 
             if role_key in raid["signups"]:
@@ -573,12 +573,12 @@ class RaidSignupView(ErrorHandledView):
             await interaction.followup.send("I could not find this raid signup anymore.", ephemeral=True)
             return
 
-        if raid["locked"]:
-            await interaction.followup.send("This roster is locked.", ephemeral=True)
-            return
-
         if roster.raid_is_closed(raid):
             await interaction.followup.send("This raid is completed or awaiting cleanup.", ephemeral=True)
+            return
+
+        if raid["locked"]:
+            await interaction.followup.send("This roster is locked.", ephemeral=True)
             return
 
         if roster.user_is_signed_up(raid, interaction.user.id):

@@ -177,6 +177,37 @@ class JobChoiceTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("MT", (await storage.fetch_signup(123))["signups"])
         view.stop()
 
+    async def test_role_and_standby_buttons_report_pending_cleanup_before_the_lock(self):
+        view = views.RaidSignupView(self.raid)
+        async with aiosqlite.connect(storage.DB_PATH) as db:
+            await db.execute("UPDATE signups SET cleanup_pending = 1, locked = 1 WHERE signup_message_id = 123")
+            await db.commit()
+        for name, click in (
+            ("role", lambda: view.handle_role(self.event, "OT", "Off Tank")),
+            ("standby", lambda: view.standby_callback(self.event)),
+        ):
+            with self.subTest(button=name):
+                await click()
+                self.assertEqual(
+                    self.event.followup.send.await_args.args[0], "This raid is completed or awaiting cleanup.",
+                )
+        saved = await storage.fetch_signup(123)
+        self.assertEqual((set(saved["signups"]), saved["standby"]), ({"MT"}, {}))
+        view.stop()
+
+    async def test_role_and_standby_buttons_report_a_locked_roster(self):
+        view = views.RaidSignupView(self.raid)
+        self.raid["locked"] = True
+        await storage.save_raid_state(self.raid)
+        for name, click in (
+            ("role", lambda: view.handle_role(self.event, "OT", "Off Tank")),
+            ("standby", lambda: view.standby_callback(self.event)),
+        ):
+            with self.subTest(button=name):
+                await click()
+                self.assertEqual(self.event.followup.send.await_args.args[0], "This roster is locked.")
+        view.stop()
+
     async def test_resign_is_refused_on_a_locked_roster(self):
         view = views.RaidSignupView(self.raid)
         self.raid["locked"] = True
