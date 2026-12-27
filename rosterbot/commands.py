@@ -184,7 +184,7 @@ async def lockroster(interaction: discord.Interaction, signup_message_id: str | 
     async with client.get_raid_lock(raid["signup_message_id"]):
         raid = await reload_raid(
             interaction, raid["signup_message_id"],
-            missing="That roster was already deleted.", closed="Completed rosters cannot be changed.",
+            missing="That roster was deleted or moved; run the command again.", closed="This raid is being deleted; role cleanup is pending.",
         )
         if raid is None:
             return
@@ -206,7 +206,7 @@ async def unlockroster(interaction: discord.Interaction, signup_message_id: str 
     async with client.get_raid_lock(raid["signup_message_id"]):
         raid = await reload_raid(
             interaction, raid["signup_message_id"],
-            missing="That roster was already deleted.", closed="Completed rosters cannot be reopened.",
+            missing="That roster was deleted or moved; run the command again.", closed="This raid is being deleted; role cleanup is pending.",
         )
         if raid is None:
             return
@@ -242,7 +242,8 @@ async def remindraid(interaction: discord.Interaction, signup_message_id: str | 
 
     async with client.get_raid_lock(raid["signup_message_id"]):
         raid = await reload_raid(
-            interaction, raid["signup_message_id"], missing="Completed or deleted raids cannot send reminders.",
+            interaction, raid["signup_message_id"],
+            missing="That roster was deleted or moved; run the command again.", closed="This raid is being deleted; role cleanup is pending.",
         )
         if raid is None:
             return
@@ -315,7 +316,7 @@ async def raidrole(
     async with client.get_raid_lock(raid["signup_message_id"]):
         raid = await reload_raid(
             interaction, raid["signup_message_id"],
-            missing="That roster was already deleted.", closed="Completed rosters cannot change signup roles.",
+            missing="That roster was deleted or moved; run the command again.", closed="This raid is being deleted; role cleanup is pending.",
         )
         if raid is None:
             return
@@ -369,7 +370,9 @@ async def restore_raid_roles(guild: discord.Guild, raid: dict) -> list[str]:
                 await roles.queue_role_update(
                     guild.id, user_id, role.id, role.name, "add", f"Repair {roster.raid_title(raid)}",
                 )
-            warnings.append("I could not check a player's server membership; the role update remains saved for retry.")
+                warnings.append("I could not check a player's server membership; the role update remains saved for retry.")
+            else:
+                warnings.append("I could not check a player's server membership.")
             continue
         if member is not None:
             warning = await roles.add_raid_role(member, raid)
@@ -424,7 +427,7 @@ async def bumproster(interaction: discord.Interaction, signup_message_id: str | 
     async with client.get_raid_lock(raid["signup_message_id"]):
         raid = await reload_raid(
             interaction, raid["signup_message_id"],
-            missing="That roster was already deleted.", closed="This raid is being deleted; role cleanup is pending.",
+            missing="That roster was deleted or moved; run the command again.", closed="This raid is being deleted; role cleanup is pending.",
         )
         if raid is None:
             return
@@ -447,8 +450,8 @@ async def clearroster(interaction: discord.Interaction, signup_message_id: str |
     async with client.get_raid_lock(raid["signup_message_id"]):
         raid = await reload_raid(
             interaction, raid["signup_message_id"],
-            missing="That roster was already deleted.",
-            closed="Completed rosters cannot be cleared. Use a deletion command to remove one.",
+            missing="That roster was deleted or moved; run the command again.",
+            closed="This raid is being deleted; role cleanup is pending.",
         )
         if raid is None:
             return
@@ -510,8 +513,8 @@ async def help_command(interaction: discord.Interaction):
         value=(
             "Creates a raid signup and sends a separate announcement message "
             f"that pings `{DEFAULT_NOTIFY_ROLE_NAME}` by default. This ping role is only notified; players still "
-            f"only receive `{DEFAULT_RAID_ROLE_NAME}` when they pick a roster role. `meeting_server` is used for "
-            "the 5-minute raid-start ping. Requires Manage Messages; pinging a nonmentionable role also requires Mention Everyone."
+            f"only receive `{DEFAULT_RAID_ROLE_NAME}` when they pick a roster role. `meeting_server` is shown on "
+            "the roster card, in the early reminder, and in `/remindraid`. Requires Manage Messages; pinging a nonmentionable role also requires Mention Everyone."
         ),
         inline=False,
     )
@@ -551,7 +554,7 @@ async def help_command(interaction: discord.Interaction):
             "Click `Standby`, toggle every role type you can cover, then press `Confirm Standby`. "
             "Changes are saved only on confirmation; closing the picker keeps your saved roles. "
             "Clear selections edits only the draft. No job choice is needed for standby. "
-            "Reminders ping everyone on standby while a slot is open."
+            "Reminders ping everyone on standby while a slot is open and the roster is unlocked."
         ),
         inline=False,
     )
@@ -593,7 +596,7 @@ async def help_command(interaction: discord.Interaction):
         name="/remindraid",
         value=(
             "Sends a manual reminder message that pings this roster's signed players, "
-            "plus standby players while a slot is open. "
+            "plus standby players while a slot is open and the roster is unlocked. "
             "Requires Manage Messages."
         ),
         inline=False,
@@ -610,7 +613,7 @@ async def help_command(interaction: discord.Interaction):
     embed.add_field(
         name="Reminders",
         value=(
-            "The bot sends one automatic reminder only. It chooses the longest available reminder window: "
+            "The early reminder uses the longest available reminder window: "
             "24 hours, otherwise 12 hours, otherwise 8 hours, otherwise 6 hours before raid time. "
             "Early reminders and the five-minute reminder ping signed players, plus standby players while a slot is open "
             "and the roster is unlocked. The five-minute reminder deletes when the raid starts. "

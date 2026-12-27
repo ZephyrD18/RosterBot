@@ -184,7 +184,7 @@ class ManagementTests(unittest.IsolatedAsyncioTestCase):
                 save.assert_not_awaited()
                 refresh.assert_not_awaited()
                 add.assert_not_awaited()
-                self.assertIn("rosters cannot", self.event.followup.send.await_args.args[0])
+                self.assertIn("being deleted", self.event.followup.send.await_args.args[0])
         saved = await storage.fetch_signup(123)
         self.assertTrue(saved["locked"])
         self.assertTrue(saved["cleanup_pending"])
@@ -199,7 +199,7 @@ class ManagementTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(commands, "resolve_raid_for_command", side_effect=resolve):
             await commands.remindraid.callback(self.event)
         self.event.channel.send.assert_not_awaited()
-        self.assertIn("cannot send reminders", self.event.followup.send.await_args.args[0])
+        self.assertIn("being deleted", self.event.followup.send.await_args.args[0])
 
     async def test_remindraid_pings_standby_when_a_slot_is_open(self):
         self.raid["signups"]["MT"] |= {"user_id": 41, "mention": "<@41>"}

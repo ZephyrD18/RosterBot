@@ -172,7 +172,7 @@ async def delete_raid_for_command(interaction: discord.Interaction, raid: dict) 
     async with client.get_raid_lock(raid["signup_message_id"]):
         current_raid = await storage.fetch_signup(raid["signup_message_id"])
         if not current_raid:
-            return False, ["That roster was already deleted."]
+            return False, ["That roster was deleted or moved; run the command again."]
 
         if not roster.raid_is_closed(current_raid):
             if not await delete_raid_messages(interaction.channel, current_raid):

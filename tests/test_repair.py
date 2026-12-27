@@ -252,5 +252,15 @@ class CanonicalRepairTests(unittest.IsolatedAsyncioTestCase):
         event.user.add_roles.assert_awaited_once()
         self.assertIn("could not repair the roster post", event.followup.send.await_args.args[0])
 
+    async def test_lookup_failure_without_a_role_does_not_claim_a_saved_retry(self):
+        event, _ = self.manager_event()
+        event.guild.roles.clear()
+        failure = discord.HTTPException(SimpleNamespace(status=500, reason="Test"), "Unavailable")
+        with patch.object(client, "fetch_guild_member", new=AsyncMock(side_effect=failure)):
+            await commands.repairraid.callback(event, "123")
+        reply = event.followup.send.await_args.args[0]
+        self.assertIn("could not check a player", reply)
+        self.assertNotIn("saved for retry", reply)
+
     def forbidden(self):
         return discord.Forbidden(SimpleNamespace(status=403, reason="Forbidden"), "Denied")
