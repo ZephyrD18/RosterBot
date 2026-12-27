@@ -2,12 +2,14 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
 
 import aiosqlite
 import discord
 
-from rosterbot import client, posts, storage, views
+from rosterbot import client, commands, posts, storage, views
 from test_bot import sample_raid
+from test_interactions import interaction
 
 
 class RepairMessage:
@@ -188,3 +190,67 @@ class CanonicalRepairTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(warnings)
         self.assertFalse(self.channel.created[0].exists)
         self.assertEqual((await storage.fetch_signup(123))["announcement_message_id"], 789)
+
+    def manager_event(self):
+        event, role = interaction()
+        event.channel = self.channel
+        return event, role
+
+    async def test_role_repair_uses_the_roster_as_it_is_after_the_move(self):
+        self.channel.messages[123].exists = False
+        self.raid["raid_role_id"] = 10
+        await storage.save_raid_state(self.raid)
+        event, _ = self.manager_event()
+        repair_messages = posts.repair_raid_messages
+
+        async def move_then_leave(*args, **kwargs):
+            warnings = await repair_messages(*args, **kwargs)
+            moved = await storage.fetch_signup(1000)
+            moved["signups"] = {}
+            await storage.save_raid_state(moved)
+            return warnings
+
+        with patch.object(posts, "repair_raid_messages", new=move_then_leave), \
+             patch.object(client, "fetch_guild_member", new=AsyncMock(return_value=event.user)), \
+             patch.object(client.bot, "get_guild", return_value=event.guild):
+            await commands.repairraid.callback(event, "123")
+        event.user.add_roles.assert_not_awaited()
+
+    async def test_role_repair_on_a_moved_roster_holds_its_new_lock(self):
+        self.channel.messages[123].exists = False
+        event, _ = self.manager_event()
+        locked = []
+        event.user.add_roles.side_effect = lambda *a, **k: locked.append(client.get_raid_lock(1000).locked())
+        self.raid["raid_role_id"] = 10
+        await storage.save_raid_state(self.raid)
+        with patch.object(client, "fetch_guild_member", new=AsyncMock(return_value=event.user)):
+            await commands.repairraid.callback(event, "123")
+        self.assertEqual(locked, [True])
+
+    async def test_undeletable_old_post_is_named_in_the_warning(self):
+        self.channel.messages[123].delete = AsyncMock(side_effect=self.forbidden())
+        [warning] = await self.repair(repost=True)
+        self.assertIn("`123`", warning)
+        self.assertIn("by hand", warning)
+
+    async def test_post_edit_failure_asks_for_channel_permissions(self):
+        self.channel.messages[123].edit_error = self.forbidden()
+        with self.assertLogs("rosterbot", level="ERROR"):
+            [warning] = await self.repair()
+        self.assertIn("Check my channel permissions", warning)
+        self.assertIn("could not repair the roster post", warning)
+
+    async def test_failed_repost_still_repairs_roles(self):
+        self.channel.messages[123].exists = False
+        self.channel.send = AsyncMock(side_effect=self.forbidden())
+        self.raid["raid_role_id"] = 10
+        await storage.save_raid_state(self.raid)
+        event, role = self.manager_event()
+        with patch.object(client, "fetch_guild_member", new=AsyncMock(return_value=event.user)), \
+             self.assertLogs("rosterbot", level="ERROR"):
+            await commands.repairraid.callback(event, "123")
+        event.user.add_roles.assert_awaited_once()
+        self.assertIn("could not repair the roster post", event.followup.send.await_args.args[0])
+
+    def forbidden(self):
+        return discord.Forbidden(SimpleNamespace(status=403, reason="Forbidden"), "Denied")

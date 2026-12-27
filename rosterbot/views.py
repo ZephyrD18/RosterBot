@@ -39,7 +39,8 @@ class ErrorHandledView(discord.ui.View):
             logger.warning("Could not report a component interaction error: %r", report_error)
 
 
-async def update_raid_messages(channel, raid: dict, *, raise_not_found: bool = False):
+async def update_raid_messages(channel, raid: dict, *, raise_errors: bool = False):
+    """Refresh the signup post; raise_errors lets a repair tell a missing post from one it cannot edit."""
     if channel is None:
         return False
 
@@ -50,11 +51,13 @@ async def update_raid_messages(channel, raid: dict, *, raise_not_found: bool = F
         signup_message = channel.get_partial_message(raid["signup_message_id"])
         await signup_message.edit(embed=roster.roster_embed(raid), view=view)
     except discord.NotFound:
-        if raise_not_found:
+        if raise_errors:
             raise
         logger.warning("Signup message %s no longer exists", raid["signup_message_id"])
         updated = False
     except discord.HTTPException:
+        if raise_errors:
+            raise
         logger.exception("Could not update signup message %s", raid["signup_message_id"])
         updated = False
 

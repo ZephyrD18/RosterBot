@@ -354,6 +354,30 @@ async def raidrole(
     )
 
 
+async def restore_raid_roles(guild: discord.Guild, raid: dict) -> list[str]:
+    """Give every signed player the raid role; the caller holds the roster's lock."""
+    warnings = []
+    role = roles.raid_role_for_guild(guild, raid)
+    for player in raid["signups"].values():
+        user_id = player.get("user_id")
+        if not user_id:
+            continue
+        try:
+            member = await client.fetch_guild_member(guild, user_id)
+        except discord.HTTPException:
+            if role is not None:
+                await roles.queue_role_update(
+                    guild.id, user_id, role.id, role.name, "add", f"Repair {roster.raid_title(raid)}",
+                )
+            warnings.append("I could not check a player's server membership; the role update remains saved for retry.")
+            continue
+        if member is not None:
+            warning = await roles.add_raid_role(member, raid)
+            if warning:
+                warnings.append(warning)
+    return warnings
+
+
 @client.tree.command(name="repairraid", description="Repair raid posts and retry saved role updates")
 @app_commands.guild_only()
 @app_commands.default_permissions(manage_messages=True)
@@ -368,25 +392,17 @@ async def repairraid(interaction: discord.Interaction, signup_message_id: str | 
         )
         if raid is None:
             return
+        old_id = raid["signup_message_id"]
         warnings = await posts.repair_raid_messages(interaction.channel, raid)
-        role = roles.raid_role_for_guild(interaction.guild, raid)
-        for player in raid["signups"].values():
-            user_id = player.get("user_id")
-            if not user_id:
-                continue
-            try:
-                member = await client.fetch_guild_member(interaction.guild, user_id)
-            except discord.HTTPException:
-                if role is not None:
-                    await roles.queue_role_update(
-                        interaction.guild.id, user_id, role.id, role.name, "add", f"Repair {roster.raid_title(raid)}",
-                    )
-                warnings.append("I could not check a player's server membership; the role update remains saved for retry.")
-                continue
-            if member is not None:
-                warning = await roles.add_raid_role(member, raid)
-                if warning:
-                    warnings.append(warning)
+        new_id = raid["signup_message_id"]
+        if new_id == old_id:
+            warnings.extend(await restore_raid_roles(interaction.guild, raid))
+        else:
+            # Buttons on the new post use its ID, so the roles need that lock and the roster as saved now.
+            async with client.get_raid_lock(new_id):
+                current = await storage.fetch_signup(new_id)
+                if not roster.raid_is_closed(current):
+                    warnings.extend(await restore_raid_roles(interaction.guild, current))
         warnings.extend(await roles.retry_pending_role_updates(interaction.guild.id))
     message = f"Checked posts and roles for **{roster.raid_title(raid)}**."
     if warnings:

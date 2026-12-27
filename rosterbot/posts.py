@@ -62,21 +62,31 @@ async def repair_raid_announcement(channel, raid: dict) -> list[str]:
     return []
 
 
+REPAIR_POST_WARNING = "I could not repair the roster post. Check my channel permissions."
+
+
 async def repair_raid_messages(channel, raid: dict, *, repost: bool = False) -> list[str]:
     if not repost:
         try:
-            refreshed = await views.update_raid_messages(channel, raid, raise_not_found=True)
+            refreshed = await views.update_raid_messages(channel, raid, raise_errors=True)
         except discord.NotFound:
             pass
         except discord.HTTPException:
-            return ["I could not repair the roster post. Check my channel permissions."]
+            logger.exception("Could not update signup message %s", raid["signup_message_id"])
+            return [REPAIR_POST_WARNING]
         else:
             warnings = [] if refreshed else [ROSTER_REFRESH_WARNING]
             warnings.extend(await repair_raid_announcement(channel, raid))
             return warnings
 
     old_id = raid["signup_message_id"]
-    message = await channel.send(embed=roster.roster_embed(raid))
+    try:
+        message = await channel.send(embed=roster.roster_embed(raid))
+    except discord.HTTPException:
+        if repost:
+            raise
+        logger.exception("Could not recreate signup message %s", old_id)
+        return [REPAIR_POST_WARNING]
     async with client.get_raid_lock(message.id):
         try:
             if not await storage.move_raid(old_id, message.id):
@@ -94,7 +104,10 @@ async def repair_raid_messages(channel, raid: dict, *, repost: bool = False) -> 
             except discord.NotFound:
                 pass
             except discord.HTTPException:
-                warnings.append("The new roster is saved, but I could not delete the old post.")
+                warnings.append(
+                    f"The new roster is saved, but I could not delete the old post (message ID `{old_id}`). "
+                    "Delete it by hand."
+                )
     return warnings
 
 
