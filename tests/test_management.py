@@ -213,6 +213,56 @@ class ManagementTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn(42, [user.id for user in self.event.channel.send.await_args.kwargs["allowed_mentions"].users])
         self.assertEqual(self.event.followup.send.await_args.args[0], "Reminder sent.")
 
+    def test_exactly_the_sixteen_commands_are_registered(self):
+        self.assertEqual(sorted(command.name for command in client.tree.get_commands()), [
+            "bumproster", "clearroster", "deleteraid", "deleteroster", "editraid", "help", "lockroster",
+            "missingroles", "raidpreset", "raidrole", "raidsetup", "readycheck", "remindraid", "repairraid",
+            "roster", "unlockroster",
+        ])
+
+    def track_posts(self):
+        messages = {}
+        self.event.channel.get_partial_message = lambda message_id: messages.setdefault(
+            message_id, SimpleNamespace(delete=AsyncMock()),
+        )
+        return messages
+
+    async def assert_deletes_active_roster(self, command):
+        messages = self.track_posts()
+        with patch.object(roles, "remove_all_raid_roles", new=AsyncMock(return_value=[])) as remove:
+            await command.callback(self.event)
+        for message_id in (123, 456):
+            messages[message_id].delete.assert_awaited_once()
+        remove.assert_awaited_once()
+        self.assertIsNone(await storage.fetch_signup(123))
+        self.assertTrue(self.event.followup.send.await_args.args[0].startswith("Deleted "))
+
+    async def assert_finishes_cleanup_pending_roster(self, command):
+        await self.mark_cleanup_pending()
+        messages = self.track_posts()
+        with patch.object(roles, "remove_all_raid_roles", new=AsyncMock(return_value=["Discord unavailable"])):
+            await command.callback(self.event, "123")
+        self.assertTrue(self.event.followup.send.await_args.args[0].startswith("Could not fully delete "))
+        self.assertIsNotNone(await storage.fetch_signup(123))
+        with patch.object(roles, "remove_all_raid_roles", new=AsyncMock(return_value=[])):
+            await command.callback(self.event, "123")
+        self.assertTrue(self.event.followup.send.await_args.args[0].startswith("Deleted "))
+        self.assertIsNone(await storage.fetch_signup(123))
+        # The posts went when the roster was first marked, so they are not deleted again.
+        self.assertEqual(messages, {})
+
+    async def test_deleteroster_removes_posts_roles_and_the_saved_roster(self):
+        await self.assert_deletes_active_roster(commands.deleteroster)
+
+    async def test_deleteraid_removes_posts_roles_and_the_saved_roster(self):
+        await self.assert_deletes_active_roster(commands.deleteraid)
+
+    async def test_deleteroster_finishes_a_cleanup_pending_roster(self):
+        await self.assert_finishes_cleanup_pending_roster(commands.deleteroster)
+
+    async def test_deleteraid_finishes_a_cleanup_pending_roster(self):
+        await self.assert_finishes_cleanup_pending_roster(commands.deleteraid)
+
     def test_fixed_cleanup_has_no_finish_command_or_duration_setting(self):
         self.assertNotIn("finishraid", {command.name for command in client.tree.get_commands()})
         for command in (commands.raidsetup, commands.raidpreset, commands.editraid):
