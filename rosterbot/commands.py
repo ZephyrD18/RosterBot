@@ -172,11 +172,7 @@ async def raidpreset(
     await posts.create_raid(interaction, preset.value, date, time, group_name=group)
 
 
-@client.tree.command(name="lockroster", description="Lock a roster so players cannot change roles")
-@app_commands.guild_only()
-@app_commands.default_permissions(manage_messages=True)
-@app_commands.describe(signup_message_id="Optional signup message ID. Leave blank for newest signup in this channel.")
-async def lockroster(interaction: discord.Interaction, signup_message_id: str | None = None):
+async def set_roster_locked(interaction: discord.Interaction, signup_message_id: str | None, locked: bool) -> None:
     raid = await begin_command(interaction, signup_message_id)
     if raid is None:
         return
@@ -184,14 +180,24 @@ async def lockroster(interaction: discord.Interaction, signup_message_id: str | 
     async with client.get_raid_lock(raid["signup_message_id"]):
         raid = await reload_raid(
             interaction, raid["signup_message_id"],
-            missing="That roster was deleted or moved; run the command again.", closed="This raid is being deleted; role cleanup is pending.",
+            missing="That roster was deleted or moved; run the command again.",
+            closed="This raid is being deleted; role cleanup is pending.",
         )
         if raid is None:
             return
-        raid["locked"] = True
+        raid["locked"] = locked
         await storage.save_raid_state(raid)
         warnings = [] if await views.update_raid_messages(interaction.channel, raid) else [ROSTER_REFRESH_WARNING]
-    await interaction.followup.send(roster.with_warnings(f"Locked **{roster.raid_title(raid)}**.", warnings), ephemeral=True)
+    state = "Locked" if locked else "Unlocked"
+    await interaction.followup.send(roster.with_warnings(f"{state} **{roster.raid_title(raid)}**.", warnings), ephemeral=True)
+
+
+@client.tree.command(name="lockroster", description="Lock a roster so players cannot change roles")
+@app_commands.guild_only()
+@app_commands.default_permissions(manage_messages=True)
+@app_commands.describe(signup_message_id="Optional signup message ID. Leave blank for newest signup in this channel.")
+async def lockroster(interaction: discord.Interaction, signup_message_id: str | None = None):
+    await set_roster_locked(interaction, signup_message_id, True)
 
 
 @client.tree.command(name="unlockroster", description="Unlock a roster so players can change roles again")
@@ -199,21 +205,7 @@ async def lockroster(interaction: discord.Interaction, signup_message_id: str | 
 @app_commands.default_permissions(manage_messages=True)
 @app_commands.describe(signup_message_id="Optional signup message ID. Leave blank for newest signup in this channel.")
 async def unlockroster(interaction: discord.Interaction, signup_message_id: str | None = None):
-    raid = await begin_command(interaction, signup_message_id)
-    if raid is None:
-        return
-
-    async with client.get_raid_lock(raid["signup_message_id"]):
-        raid = await reload_raid(
-            interaction, raid["signup_message_id"],
-            missing="That roster was deleted or moved; run the command again.", closed="This raid is being deleted; role cleanup is pending.",
-        )
-        if raid is None:
-            return
-        raid["locked"] = False
-        await storage.save_raid_state(raid)
-        warnings = [] if await views.update_raid_messages(interaction.channel, raid) else [ROSTER_REFRESH_WARNING]
-    await interaction.followup.send(roster.with_warnings(f"Unlocked **{roster.raid_title(raid)}**.", warnings), ephemeral=True)
+    await set_roster_locked(interaction, signup_message_id, False)
 
 
 @client.tree.command(name="missingroles", description="Show open roles for a roster")
