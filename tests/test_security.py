@@ -4,8 +4,9 @@ from unittest.mock import AsyncMock, patch
 
 import discord
 
-from rosterbot import config, posts, reminders, roles, storage
+from rosterbot import client, commands, config, posts, reminders, roles, storage
 from test_bot import FUTURE_DATE
+from test_interactions import interaction, raid as active_raid
 
 
 def make_role(guild, role_id=10, name="Raid", *, mentionable=False, **permissions):
@@ -107,6 +108,43 @@ class RoleSecurityTests(unittest.IsolatedAsyncioTestCase):
                 self.assertFalse(allowed.roles)
                 self.assertFalse(allowed.everyone)
                 self.assertEqual([user.id for user in allowed.users], [42, 43])
+
+
+class ManagerPermissionTests(unittest.IsolatedAsyncioTestCase):
+    async def test_every_manager_command_rechecks_manage_messages(self):
+        event, role = interaction()
+        event.permissions = discord.Permissions.none()
+        event.channel.send = AsyncMock()
+        preset = discord.app_commands.Choice(name="M4S", value="M4S")
+        arguments = {
+            "raidsetup": ("Test raid", FUTURE_DATE, "8PM"),
+            "raidpreset": (preset, FUTURE_DATE, "8PM"),
+            "lockroster": (), "unlockroster": (), "remindraid": (), "raidrole": (role,),
+            "repairraid": (), "bumproster": (), "clearroster": (), "deleteroster": (), "deleteraid": (),
+            "editraid": (None, "Changed"), "readycheck": (),
+        }
+        registered = {command.name: command for command in client.tree.get_commands()}
+        # A new command has to be listed above or exempted here.
+        self.assertEqual(set(arguments), set(registered) - {"missingroles", "roster", "help"})
+        writers = ("insert_raid", "save_raid_state", "save_reminder_state", "move_raid",
+                   "mark_raid_cleanup_pending", "delete_raid_row")
+        for name, command_arguments in arguments.items():
+            with self.subTest(command=name):
+                event.followup.send.reset_mock()
+                writes = {writer: AsyncMock() for writer in writers}
+                resolve = AsyncMock(return_value=(active_raid(), None))
+                with patch.multiple(storage, **writes), \
+                     patch.object(commands, "resolve_raid_for_command", new=resolve), \
+                     patch.object(posts, "create_raid", new=AsyncMock()) as create:
+                    await registered[name].callback(event, *command_arguments)
+                event.followup.send.assert_awaited_once_with(
+                    "You need Manage Messages permission to manage raid rosters.", ephemeral=True,
+                )
+                resolve.assert_not_awaited()
+                create.assert_not_awaited()
+                event.channel.send.assert_not_awaited()
+                for write in writes.values():
+                    write.assert_not_awaited()
 
 
 class NotificationSecurityTests(unittest.IsolatedAsyncioTestCase):

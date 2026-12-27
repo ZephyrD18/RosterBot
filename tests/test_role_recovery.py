@@ -8,7 +8,7 @@ from unittest.mock import AsyncMock, patch
 import aiosqlite
 import discord
 
-from rosterbot import client, commands, posts, reminders, roles, scheduling, storage, views
+from rosterbot import client, commands, reminders, roles, scheduling, storage, views
 from test_bot import sample_raid
 from test_interactions import interaction
 
@@ -337,11 +337,3 @@ class RoleRecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("was deleted", warning)
         self.assertIn("/raidrole", warning)
         self.assertNotIn("could not find", warning)
-
-    async def test_repair_command_requires_manager_permissions(self):
-        event, _ = interaction()
-        event.permissions = discord.Permissions.none()
-        with patch.object(posts, "repair_raid_messages", new=AsyncMock()) as repair:
-            await commands.repairraid.callback(event)
-        repair.assert_not_awaited()
-        self.assertIn("Manage Messages", event.followup.send.await_args.args[0])
