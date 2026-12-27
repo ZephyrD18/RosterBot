@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock, patch
 import aiosqlite
 import discord
 
-from rosterbot import client, commands, posts, storage, views
+from rosterbot import client, commands, posts, roster, storage, views
 from test_bot import sample_raid
 from test_interactions import interaction
 
@@ -231,6 +231,17 @@ class CanonicalRepairTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(client, "fetch_guild_member", new=AsyncMock(return_value=event.user)):
             await commands.repairraid.callback(event, "123")
         self.assertEqual(locked, [True])
+
+    async def test_clean_repair_says_repairs_are_complete(self):
+        self.raid["raid_role_id"] = 10
+        await storage.save_raid_state(self.raid)
+        event, _ = self.manager_event()
+        with patch.object(client, "fetch_guild_member", new=AsyncMock(return_value=event.user)):
+            await commands.repairraid.callback(event, "123")
+        self.assertEqual(
+            event.followup.send.await_args.args[0],
+            f"Checked posts and roles for **{roster.raid_title(self.raid)}**. Repairs are complete.",
+        )
 
     async def test_undeletable_old_post_is_named_in_the_warning(self):
         self.channel.messages[123].delete = AsyncMock(side_effect=self.forbidden())

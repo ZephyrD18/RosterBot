@@ -245,8 +245,10 @@ class StorageTests(unittest.IsolatedAsyncioTestCase):
                     with patch.object(client_module, "fetch_raid_channel", new=delayed_channel):
                         # Only a reminder that misses the start is reported.
                         expected_log = self.assertNoLogs if expected_sends else self.assertLogs
-                        with expected_log("rosterbot", level="WARNING"):
+                        with expected_log("rosterbot", level="WARNING") as captured:
                             await reminders.process_due_raid(message_id)
+                        if not expected_sends:
+                            self.assertIn(config.MISSED_REMINDER_WARNING % message_id, captured.output[0])
 
                 self.assertEqual(channel.send.await_count, expected_sends)
                 saved = await storage.fetch_signup(message_id)
