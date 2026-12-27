@@ -568,8 +568,33 @@ class ReminderFailureTests(unittest.IsolatedAsyncioTestCase):
         event.channel = self.channel
         with self.assertLogs("rosterbot", level="ERROR"):
             await commands.remindraid.callback(event, "123")
+        event.followup.send.assert_awaited_once()
         reply = event.followup.send.await_args.args[0]
         self.assertIn("could not be removed", reply)
         self.assertIn("by hand", reply)
         self.assertNotIn("removed what was sent", reply)
 
+
+    async def test_manual_reminder_failure_removes_what_was_sent_and_says_so(self):
+        await storage.insert_raid(self.two_batch_raid(scheduled_at=self.now + 86400))
+        self.fail_second_send(discord.HTTPException(SimpleNamespace(status=500, reason="Test"), "Unavailable"))
+        event, _ = interaction()
+        event.channel = self.channel
+        with self.assertLogs("rosterbot", level="ERROR"):
+            await commands.remindraid.callback(event, "123")
+        event.followup.send.assert_awaited_once_with(
+            "I could not post the whole reminder, so I removed what was sent. "
+            "Check my channel permissions and try again.",
+            ephemeral=True,
+        )
+        [(_, _, message)] = self.channel.sent
+        self.assertTrue(message.deleted)
+
+    async def test_already_deleted_message_is_not_a_rollback_leftover(self):
+        missing = discord.NotFound(SimpleNamespace(status=404, reason="Not Found"), "Gone")
+        self.fail_second_send(aiohttp.ServerDisconnectedError(), delete_error=missing)
+        with self.assertLogs("rosterbot", level="ERROR"), \
+             self.assertRaises(reminders.ReminderDeliveryError) as caught:
+            await reminders.send_reminder(self.channel, self.two_batch_raid(), "manual")
+        self.assertEqual(caught.exception.leftover_ids, [])
+        self.assertEqual(self.channel.sent[0][2].delete_attempts, 1)
