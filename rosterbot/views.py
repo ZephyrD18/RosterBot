@@ -64,10 +64,29 @@ async def update_raid_messages(channel, raid: dict, *, raise_errors: bool = Fals
     return updated
 
 
-class JobChoiceView(ErrorHandledView):
-    def __init__(self, signup_message_id: int, user_id: int, role_key: str):
+class PickerView(ErrorHandledView):
+    """A private picker whose controls are removed when it expires; callers set `message` after sending it."""
+
+    def __init__(self, signup_message_id: int):
         super().__init__(timeout=300)
         self.signup_message_id = signup_message_id
+        self.message: discord.WebhookMessage | discord.InteractionMessage | None = None
+
+    async def on_timeout(self):
+        self.stop()
+        async with client.get_raid_lock(self.signup_message_id):
+            message, self.message = self.message, None
+        if message is None:
+            return
+        try:
+            await message.edit(view=None)
+        except discord.HTTPException:
+            logger.exception("Could not close expired picker for roster %s", self.signup_message_id)
+
+
+class JobChoiceView(PickerView):
+    def __init__(self, signup_message_id: int, user_id: int, role_key: str):
+        super().__init__(signup_message_id)
         self.user_id = user_id
         self.role_key = role_key
         self.jobs = config.compatible_jobs(role_key)
@@ -111,15 +130,15 @@ class JobChoiceView(ErrorHandledView):
             warnings = [] if await update_raid_messages(interaction.channel, raid) else [ROSTER_REFRESH_WARNING]
             self.stop()
         message = f"Job saved: **{job}**. Do you still need the mount?"
-        await interaction.edit_original_response(
-            content=roster.with_warnings(message, warnings), view=MountNeedView(self.signup_message_id, self.user_id),
+        view = MountNeedView(self.signup_message_id, self.user_id)
+        view.message = await interaction.edit_original_response(
+            content=roster.with_warnings(message, warnings), view=view,
         )
 
 
-class MountNeedView(ErrorHandledView):
+class MountNeedView(PickerView):
     def __init__(self, signup_message_id: int, user_id: int):
-        super().__init__(timeout=300)
-        self.signup_message_id = signup_message_id
+        super().__init__(signup_message_id)
         self.user_id = user_id
         self.add_mount_button(True)
         self.add_mount_button(False)
@@ -173,6 +192,7 @@ class MountNeedView(ErrorHandledView):
 
             await storage.save_raid_state(raid)
             warnings = [] if await update_raid_messages(interaction.channel, raid) else [ROSTER_REFRESH_WARNING]
+            self.stop()
         result = "Needs Mount" if needs_mount else "Doesn't Need Mount"
         message = f"Mount status saved: **{result}**."
         await interaction.edit_original_response(content=roster.with_warnings(message, warnings), view=None)
@@ -429,10 +449,8 @@ class RaidSignupView(ErrorHandledView):
         if role_key is None:
             await interaction.followup.send("Choose an open roster role first, then pick the job you want to play.", ephemeral=True)
             return
-        await interaction.followup.send(
-            "Which job will you play?",
-            view=JobChoiceView(self.signup_message_id, interaction.user.id, role_key), ephemeral=True,
-        )
+        view = JobChoiceView(self.signup_message_id, interaction.user.id, role_key)
+        view.message = await interaction.followup.send("Which job will you play?", view=view, ephemeral=True, wait=True)
 
     def add_ready_button(self, raid: dict):
         button = discord.ui.Button(
@@ -452,9 +470,9 @@ class RaidSignupView(ErrorHandledView):
         if not raid.get("ready_check_started_at") or not roster.user_is_signed_up(raid, interaction.user.id):
             await interaction.followup.send("Ready checks are available to signed players after a leader starts one.", ephemeral=True)
             return
-        await interaction.followup.send(
-            "Will you be ready for the raid?", ephemeral=True,
-            view=ReadyCheckView(self.signup_message_id, raid["ready_check_started_at"]),
+        view = ReadyCheckView(self.signup_message_id, raid["ready_check_started_at"])
+        view.message = await interaction.followup.send(
+            "Will you be ready for the raid?", view=view, ephemeral=True, wait=True,
         )
 
     async def mount_callback(self, interaction: discord.Interaction):
@@ -472,10 +490,9 @@ class RaidSignupView(ErrorHandledView):
             await interaction.followup.send("You are not on this roster or standby list.", ephemeral=True)
             return
 
-        await interaction.followup.send(
-            "Do you still need the mount?",
-            view=MountNeedView(self.signup_message_id, interaction.user.id),
-            ephemeral=True,
+        view = MountNeedView(self.signup_message_id, interaction.user.id)
+        view.message = await interaction.followup.send(
+            "Do you still need the mount?", view=view, ephemeral=True, wait=True,
         )
 
     def create_role_callback(self, role_key: str, role_label: str):
@@ -502,6 +519,9 @@ class RaidSignupView(ErrorHandledView):
                 return
 
             if role_key in raid["signups"]:
+                if raid["signups"][role_key].get("user_id") == interaction.user.id:
+                    await interaction.followup.send(f"You are already signed up as **{role_label}**.", ephemeral=True)
+                    return
                 await interaction.followup.send(
                     f"**{role_label}** is already taken. Use the **Standby** button if you can flex.",
                     ephemeral=True,
@@ -547,10 +567,9 @@ class RaidSignupView(ErrorHandledView):
                 message = f"You signed up as **{role_label}**."
 
         await interaction.followup.send(roster.with_warnings(message, warnings), ephemeral=True)
-        await interaction.followup.send(
-            f"Which job will you play as **{role_label}**?",
-            view=JobChoiceView(self.signup_message_id, interaction.user.id, role_key),
-            ephemeral=True,
+        view = JobChoiceView(self.signup_message_id, interaction.user.id, role_key)
+        view.message = await interaction.followup.send(
+            f"Which job will you play as **{role_label}**?", view=view, ephemeral=True, wait=True,
         )
 
     async def standby_callback(self, interaction: discord.Interaction):
@@ -598,6 +617,10 @@ class RaidSignupView(ErrorHandledView):
                 await interaction.followup.send("This roster is locked.", ephemeral=True)
                 return
 
+            if roster.raid_is_closed(raid):
+                await interaction.followup.send("This raid is completed or awaiting cleanup.", ephemeral=True)
+                return
+
             user_id = interaction.user.id
             removed_role_label = None
 
@@ -641,10 +664,9 @@ class RaidSignupView(ErrorHandledView):
         return await update_raid_messages(channel, raid)
 
 
-class ReadyCheckView(ErrorHandledView):
+class ReadyCheckView(PickerView):
     def __init__(self, signup_message_id: int, generation: int):
-        super().__init__(timeout=300)
-        self.signup_message_id = signup_message_id
+        super().__init__(signup_message_id)
         self.generation = generation
         for status, label in READY_STATUSES.items():
             button = discord.ui.Button(

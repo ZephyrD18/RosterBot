@@ -2,9 +2,11 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import aiosqlite
+import discord
 
 from rosterbot import config, roles, roster, storage, views
 from test_bot import sample_raid
@@ -161,6 +163,77 @@ class JobChoiceTests(unittest.IsolatedAsyncioTestCase):
         await view.job_callback(self.event)
         self.assertIn("locked", self.event.followup.send.await_args.args[0])
         self.assertNotIn("view", self.event.followup.send.await_args.kwargs)
+        view.stop()
+
+    async def test_clicking_your_own_slot_again_says_you_already_hold_it(self):
+        view = views.RaidSignupView(self.raid)
+        await view.handle_role(self.event, "MT", "Main Tank")
+        reply = self.event.followup.send.await_args.args[0]
+        self.assertEqual(reply, "You are already signed up as **Main Tank**.")
+        view.stop()
+
+    async def test_resign_is_refused_while_role_cleanup_is_pending(self):
+        view = views.RaidSignupView(self.raid)
+        async with aiosqlite.connect(storage.DB_PATH) as db:
+            await db.execute("UPDATE signups SET cleanup_pending = 1 WHERE signup_message_id = 123")
+            await db.commit()
+        await view.resign_callback(self.event)
+        self.assertIn("awaiting cleanup", self.event.followup.send.await_args.args[0])
+        self.assertIn("MT", (await storage.fetch_signup(123))["signups"])
+        view.stop()
+
+    async def test_expired_pickers_remove_their_controls(self):
+        pickers = (views.JobChoiceView(123, 42, "MT"), views.MountNeedView(123, 42), views.ReadyCheckView(123, 100))
+        for view in pickers:
+            with self.subTest(view=type(view).__name__):
+                message = SimpleNamespace(edit=AsyncMock())
+                view.message = message
+                await view.on_timeout()
+                message.edit.assert_awaited_once_with(view=None)
+                self.assertTrue(view.is_finished())
+
+    async def test_expired_picker_handles_a_discord_edit_failure(self):
+        view = views.MountNeedView(123, 42)
+        failure = discord.NotFound(SimpleNamespace(status=404, reason="Not Found"), "Gone")
+        view.message = SimpleNamespace(edit=AsyncMock(side_effect=failure))
+        with self.assertLogs("rosterbot", level="ERROR"):
+            await view.on_timeout()
+
+    async def test_opened_pickers_keep_their_message_for_expiry(self):
+        signup = views.RaidSignupView(self.raid | {"ready_check_started_at": 100})
+        self.raid["ready_check_started_at"] = 100
+        await storage.save_raid_state(self.raid)
+        for callback in (signup.job_callback, signup.mount_callback, signup.ready_callback):
+            with self.subTest(callback=callback.__name__):
+                message = object()
+                self.event.followup.send.return_value = message
+                await callback(self.event)
+                picker = self.event.followup.send.await_args.kwargs["view"]
+                self.assertIs(picker.message, message)
+                picker.stop()
+        picker = views.JobChoiceView(123, 42, "MT")
+        self.event.edit_original_response.return_value = message = object()
+        with patch.object(views, "update_raid_messages", new=AsyncMock(return_value=True)):
+            await picker.set_job(self.event, "Warrior")
+        mount = self.event.edit_original_response.await_args.kwargs["view"]
+        self.assertIs(mount.message, message)
+        with patch.object(views, "update_raid_messages", new=AsyncMock(return_value=True)):
+            await mount.set_mount_status(self.event, True)
+        self.assertTrue(mount.is_finished())
+        signup.stop()
+
+    async def test_job_picker_after_a_role_click_keeps_its_message(self):
+        view = views.RaidSignupView(self.raid)
+        message = object()
+        self.event.followup.send.return_value = message
+        with (
+            patch.object(views, "update_raid_messages", new=AsyncMock(return_value=True)),
+            patch.object(roles, "add_raid_role", new=AsyncMock(return_value=None)),
+        ):
+            await view.handle_role(self.event, "OT", "Off Tank")
+        picker = self.event.followup.send.await_args.kwargs["view"]
+        self.assertIs(picker.message, message)
+        picker.stop()
         view.stop()
 
     async def test_standby_player_selects_a_main_role_before_choosing_a_job(self):
