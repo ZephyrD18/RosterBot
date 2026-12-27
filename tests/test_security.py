@@ -84,6 +84,12 @@ class RoleSecurityTests(unittest.IsolatedAsyncioTestCase):
         self.raid["raid_role_id"] = None
         self.assertIs(roles.raid_role_for_guild(self.guild, self.raid), self.role)
 
+    async def test_unmatched_legacy_role_name_is_reported_as_not_found(self):
+        self.raid["raid_role_id"] = None
+        self.raid["raid_role_name"] = "Missing"
+        self.assertIn("could not find a Discord role named `Missing`", await roles.add_raid_role(self.member, self.raid))
+        self.member.add_roles.assert_not_awaited()
+
     def test_start_reminders_exclude_unqualified_standby_and_role_mentions(self):
         self.role.mentionable = True
         self.raid["standby"] = {"43": {"user_id": 43, "mention": "<@43>"}}

@@ -170,10 +170,19 @@ class JobChoiceTests(unittest.IsolatedAsyncioTestCase):
     async def test_resign_is_refused_while_role_cleanup_is_pending(self):
         view = views.RaidSignupView(self.raid)
         async with aiosqlite.connect(storage.DB_PATH) as db:
-            await db.execute("UPDATE signups SET cleanup_pending = 1 WHERE signup_message_id = 123")
+            await db.execute("UPDATE signups SET cleanup_pending = 1, locked = 1 WHERE signup_message_id = 123")
             await db.commit()
         await view.resign_callback(self.event)
         self.assertIn("awaiting cleanup", self.event.followup.send.await_args.args[0])
+        self.assertIn("MT", (await storage.fetch_signup(123))["signups"])
+        view.stop()
+
+    async def test_resign_is_refused_on_a_locked_roster(self):
+        view = views.RaidSignupView(self.raid)
+        self.raid["locked"] = True
+        await storage.save_raid_state(self.raid)
+        await view.resign_callback(self.event)
+        self.assertEqual(self.event.followup.send.await_args.args[0], "This roster is locked.")
         self.assertIn("MT", (await storage.fetch_signup(123))["signups"])
         view.stop()
 
