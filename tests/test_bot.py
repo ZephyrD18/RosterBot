@@ -177,7 +177,7 @@ class RosterFormattingTests(unittest.TestCase):
     def test_reminder_window_allows_normal_command_latency(self):
         now = 1_000_000
 
-        self.assertEqual(scheduling.choose_reminder_offset(now + 86400 - 30, now=now), 86400)
+        self.assertEqual(scheduling.choose_reminder_offset(now + 86400 - 30, current_time=now), 86400)
 
 
 class DatabaseTests(unittest.IsolatedAsyncioTestCase):

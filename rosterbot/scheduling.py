@@ -114,7 +114,7 @@ def parse_raid_datetime(date_text: str, time_text: str) -> int:
             pass
 
     if parsed_time is None:
-        raise ValueError("Use a time like `20:00`, `8:00 PM`, `8PM`, or `8 PM`.") from None
+        raise ValueError("Use a time like `20:00`, `8:00 PM`, `8PM`, or `8 PM`.")
 
     local_datetime = datetime.combine(parsed_date, parsed_time)
     scheduled_datetime = local_datetime.replace(tzinfo=pacific_timezone(local_datetime))
@@ -131,10 +131,10 @@ def parse_future_raid_time(date_text: str, time_text: str) -> int:
     return scheduled_at
 
 
-def choose_reminder_offset(scheduled_at: int, now: int | None = None) -> int | None:
-    # The parameter shadows now(), so read the clock directly.
-    current_timestamp = now if now is not None else int(utc_timestamp())
-    seconds_until_raid = scheduled_at - current_timestamp
+def choose_reminder_offset(scheduled_at: int, current_time: int | None = None) -> int | None:
+    if current_time is None:
+        current_time = now()
+    seconds_until_raid = scheduled_at - current_time
     for seconds_before, _ in REMINDER_WINDOWS:
         if seconds_until_raid + REMINDER_SELECTION_GRACE_SECONDS >= seconds_before:
             return seconds_before

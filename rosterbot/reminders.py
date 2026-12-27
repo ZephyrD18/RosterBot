@@ -56,7 +56,7 @@ def reminder_work_due(raid: dict, now: int) -> bool:
 
     offset = raid.get("reminder_offset")
     if offset is None:
-        return scheduling.choose_reminder_offset(scheduled_at, now=now) is not None
+        return scheduling.choose_reminder_offset(scheduled_at, current_time=now) is not None
     return not raid["reminders_sent"].get("automatic") and now >= scheduled_at - offset
 
 
@@ -136,7 +136,7 @@ async def process_due_raid(signup_message_id: int):
 
         reminder_offset = raid.get("reminder_offset")
         if reminder_offset is None:
-            reminder_offset = scheduling.choose_reminder_offset(scheduled_at, now=current_time)
+            reminder_offset = scheduling.choose_reminder_offset(scheduled_at, current_time=current_time)
         if raid.get("reminder_offset") != reminder_offset:
             raid["reminder_offset"] = reminder_offset
             await storage.save_reminder_state(raid)

@@ -129,7 +129,9 @@ async def init_db():
                     (roster.encode_json(ids), message_id),
                 )
 
-        # Rosters finished under the retired completion feature expire on the normal two-hour path.
+        # Rosters finished under the retired completion feature are locked and their start time is moved
+        # back, so the next reminder pass retires them through the normal cleanup path (posts deleted,
+        # roles removed, row deleted).
         await db.execute(
             """
             UPDATE signups
@@ -183,10 +185,7 @@ async def init_role_recovery_db(db):
             await db.execute(f"ALTER TABLE role_retries ADD COLUMN {column_name} {column_type}")
 
 
-def raid_from_row(row) -> dict | None:
-    if not row:
-        return None
-
+def raid_from_row(row) -> dict:
     raid = dict(row)
     raid["signups"] = roster.decode_signups(raid["signups"])
     raid["standby"] = roster.decode_standby(raid["standby"])
@@ -201,7 +200,10 @@ def raid_from_row(row) -> dict | None:
 
 
 async def fetch_raids(where_sql: str, params: tuple = ()) -> list[dict]:
-    """Load raids matching a fixed SQL condition; pass every value through params."""
+    """Load raids matching a fixed SQL condition; pass every value through params.
+
+    where_sql may end with ORDER BY/LIMIT. It is always a constant from code, never user input.
+    """
     async with connect_db() as db:
         async with db.execute(f"SELECT {RAID_COLUMNS} FROM signups WHERE {where_sql}", params) as cursor:
             return [raid_from_row(row) for row in await cursor.fetchall()]
