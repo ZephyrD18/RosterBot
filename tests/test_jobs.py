@@ -133,6 +133,7 @@ class JobChoiceTests(unittest.IsolatedAsyncioTestCase):
         picker = views.JobChoiceView(123, 42, "MT")
         await picker.set_job(self.event, "Warrior")
         self.assertIsNone((await storage.fetch_signup(123))["signups"]["MT"]["job"])
+        self.assertEqual(self.event.followup.send.await_args.args[0], "This raid is no longer accepting job changes.")
         picker.stop()
 
     async def test_locked_roster_rejects_an_open_job_picker(self):
@@ -244,6 +245,8 @@ class JobChoiceTests(unittest.IsolatedAsyncioTestCase):
                 self.event.followup.send.return_value = message
                 await callback(self.event)
                 picker = self.event.followup.send.await_args.kwargs["view"]
+                # Without wait=True Discord returns no message, and the picker cannot be expired.
+                self.assertIs(self.event.followup.send.await_args.kwargs["wait"], True)
                 self.assertIs(picker.message, message)
                 picker.stop()
         picker = views.JobChoiceView(123, 42, "MT")
@@ -267,6 +270,7 @@ class JobChoiceTests(unittest.IsolatedAsyncioTestCase):
         ):
             await view.handle_role(self.event, "OT", "Off Tank")
         picker = self.event.followup.send.await_args.kwargs["view"]
+        self.assertIs(self.event.followup.send.await_args.kwargs["wait"], True)
         self.assertIs(picker.message, message)
         picker.stop()
         view.stop()

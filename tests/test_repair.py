@@ -139,6 +139,11 @@ class CanonicalRepairTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(await storage.fetch_signup(123))
         saved = await storage.fetch_signup(1000)
         self.assertEqual(saved["signups"]["MT"]["user_id"], 42)
+        # A leftover second card stays recorded on the moved roster, so deleting the roster still removes it.
+        self.assertEqual(saved["roster_message_id"], 456)
+        self.assertTrue(self.channel.messages[456].exists)
+        self.assertTrue(await posts.delete_raid_messages(self.channel, saved))
+        self.assertFalse(self.channel.messages[456].exists)
 
     async def save_announcement(self, *, exists=True):
         self.raid["announcement_message_id"] = 789
