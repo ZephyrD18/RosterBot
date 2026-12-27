@@ -30,7 +30,7 @@ def normalize_player(player: dict) -> dict:
     user_id = player.get("user_id")
     if isinstance(user_id, str) and len(user_id) <= 20 and user_id.isascii() and user_id.isdecimal():
         user_id = int(user_id)
-    if type(user_id) is not int or not 0 < user_id < 2**64:
+    if not is_valid_user_id(user_id):
         user_id = None
 
     display_name = player.get("display_name")
@@ -81,10 +81,7 @@ def decode_standby(raw: str | None) -> dict:
         if not isinstance(entry, dict):
             continue
 
-        saved_roles = entry.get("roles")
-        if not isinstance(saved_roles, (list, tuple, set)):
-            continue
-        roles = normalize_standby_roles(saved_roles)
+        roles = normalize_standby_roles(entry.get("roles"))
         if not roles:
             continue
 
@@ -182,12 +179,11 @@ def standby_to_ping(raid: dict) -> list[dict]:
     if not is_recruiting(raid):
         return []
     signed_ids = {player.get("user_id") for player in raid["signups"].values()}
-    players = {}
-    for entry in raid["standby"].values():
-        user_id = entry.get("user_id")
-        if is_valid_user_id(user_id) and user_id not in signed_ids:
-            players.setdefault(user_id, entry)
-    return list(players.values())
+    # Standby entries are keyed by user ID, so no player appears twice.
+    return [
+        entry for entry in raid["standby"].values()
+        if is_valid_user_id(entry.get("user_id")) and entry["user_id"] not in signed_ids
+    ]
 
 
 def mount_needed_count(raid: dict) -> int:
@@ -364,7 +360,7 @@ def roster_embed(raid: dict) -> discord.Embed:
     missing = missing_role_labels(raid["signups"])
     state = "Locked" if raid["locked"] else "Recruiting" if missing else "Full party"
     summary = (
-        f"**{len(raid['signups'])}/8 signed up · {len(missing)} open · {len(raid['standby'])} standby**\n"
+        f"**{len(raid['signups'])}/{len(ROLES)} signed up · {len(missing)} open · {len(raid['standby'])} standby**\n"
         f"**{state}**\n\n{schedule_text(raid)}"
         "\n\nChoose a role, pick your job, then answer the mount question."
     )

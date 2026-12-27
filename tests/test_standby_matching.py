@@ -42,10 +42,11 @@ class StandbyPingTests(unittest.TestCase):
 
     def test_multiple_open_slots_ping_a_standby_player_only_once(self):
         raid = self.raid("MT", "OT", "M1")
-        raid["standby"] = {
-            "42": self.player(42, "Tank", "Melee DPS"),
-            "legacy_duplicate": self.player(42, "Tank"),
-        }
+        # Loading rekeys entries by user ID, which collapses two saved spellings of one ID.
+        raid["standby"] = roster.decode_standby(json.dumps({
+            "42": {"roles": ["Tank", "Melee DPS"]},
+            "042": {"roles": ["Tank"]},
+        }))
         self.assertEqual(self.pinged(raid), [42])
 
     def test_main_roster_members_and_invalid_ids_are_excluded(self):
