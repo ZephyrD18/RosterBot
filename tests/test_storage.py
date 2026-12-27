@@ -229,10 +229,11 @@ class StorageTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_channel_lookup_delay_rechecks_the_reminder_window(self):
         now = 1_000_000
-        for message_id, seconds_until, delay, expected_sends in (
+        cases = (
             (123, 240, 600, 0),
             (124, 3600, 3301, 1),
-        ):
+        )
+        for message_id, seconds_until, delay, expected_sends in cases:
             with self.subTest(seconds_until=seconds_until, delay=delay):
                 await storage.insert_raid(make_raid(message_id, now + seconds_until))
                 channel = SimpleNamespace(guild=None, send=AsyncMock(return_value=SimpleNamespace(id=1000, delete=AsyncMock())))
@@ -242,7 +243,10 @@ class StorageTests(unittest.IsolatedAsyncioTestCase):
                         return channel
 
                     with patch.object(client_module, "fetch_raid_channel", new=delayed_channel):
-                        await reminders.process_due_raid(message_id)
+                        # Only a reminder that misses the start is reported.
+                        expected_log = self.assertNoLogs if expected_sends else self.assertLogs
+                        with expected_log("rosterbot", level="WARNING"):
+                            await reminders.process_due_raid(message_id)
 
                 self.assertEqual(channel.send.await_count, expected_sends)
                 saved = await storage.fetch_signup(message_id)
