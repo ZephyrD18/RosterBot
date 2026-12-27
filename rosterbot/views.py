@@ -67,6 +67,9 @@ async def update_raid_messages(channel, raid: dict, *, raise_errors: bool = Fals
 class PickerView(ErrorHandledView):
     """A private picker whose controls are removed when it expires; callers set `message` after sending it."""
 
+    picker_name = "picker"
+    expired_content: str | None = None  # Replaces the message text on expiry when set.
+
     def __init__(self, signup_message_id: int):
         super().__init__(timeout=300)
         self.signup_message_id = signup_message_id
@@ -78,10 +81,11 @@ class PickerView(ErrorHandledView):
             message, self.message = self.message, None
         if message is None:
             return
+        changes = {"content": self.expired_content} if self.expired_content else {}
         try:
-            await message.edit(view=None)
+            await message.edit(**changes, view=None)
         except discord.HTTPException:
-            logger.exception("Could not close expired picker for roster %s", self.signup_message_id)
+            logger.exception("Could not close expired %s for roster %s", self.picker_name, self.signup_message_id)
 
 
 class JobChoiceView(PickerView):
@@ -207,30 +211,17 @@ def standby_panel_text(raid: dict, roles: list[str]) -> str:
     )
 
 
-class StandbyRoleView(ErrorHandledView):
+class StandbyRoleView(PickerView):
+    picker_name = "standby picker"
+    expired_content = "This standby picker expired. Open Standby again on the roster. Your saved choices are unchanged."
+
     def __init__(self, signup_message_id: int, user_id: int, roles: list[str] | None = None):
-        super().__init__(timeout=300)
-        self.signup_message_id = signup_message_id
+        super().__init__(signup_message_id)
         self.user_id = user_id
-        self.message: discord.WebhookMessage | discord.InteractionMessage | None = None
         self.roles = roster.normalize_standby_roles(roles or [])
         self.add_role_buttons()
         self.add_confirm_button()
         self.add_clear_button()
-
-    async def on_timeout(self):
-        self.stop()
-        async with client.get_raid_lock(self.signup_message_id):
-            message, self.message = self.message, None
-        if message is None:
-            return
-        try:
-            await message.edit(
-                content="This standby picker expired. Open Standby again on the roster. Your saved choices are unchanged.",
-                view=None,
-            )
-        except discord.HTTPException:
-            logger.exception("Could not close expired standby picker for roster %s", self.signup_message_id)
 
     def add_role_buttons(self):
         for role_name in STANDBY_CHOICES:
