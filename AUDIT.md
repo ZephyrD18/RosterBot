@@ -6,10 +6,10 @@ throughout: management commands re-check Manage Messages when they run, signup I
 pinging messages allow only an exact user list or one role (never `@everyone`), the raid-role safety check still blocks
 every unsafe permission, and SQL values are always bound.
 
-The restructure turns `bot.py` (3,611 lines) into a short entry file and ten modules. The clock, database helper, slot
-table, lock registry and command preamble each now have one home. Dead legacy code was removed, and old "finished"
-rosters are retired at startup through the normal cleanup path. No database column was dropped, and the same 16 slash
-commands remain.
+The restructure turns `bot.py` (3,611 lines when the restructure began) into a short entry file and ten
+modules. The clock, database helper, slot table, lock registry and command preamble each now have one home. Dead legacy
+code was removed, and old "finished" rosters are retired at startup through the normal cleanup path. No database column
+was dropped, and the same 16 slash commands remain.
 
 The separate Physical Ranged and Caster slots described in older sections are now **Ranged 1** and **Ranged 2**. Both
 accept Bard, Machinist, Dancer, Black Mage, Summoner, Red Mage and Pictomancer, and saved rosters keep their R1/R2 keys.
@@ -32,7 +32,8 @@ older sections that name only `bot.py` and `requirements.txt`.
 | Clicking your own slot said it was taken, and expired job, mount and ready-check menus kept live-looking buttons. | It now says you are already signed up, and expired menus are updated. |
 | Commands used unclear "completed roster" and missing-roster wording, `/help` misdescribed reminders, and `/repairraid` could claim a role retry that was never queued. | Messages and help text now match the behavior. |
 | Unreachable guards, duplicate checks, a hardcoded slot count, stale comments and repeated lock/unlock code remained. | Removed or merged; the database busy timeout, previously the library default, is now set on every connection. |
-| Tests missed failed-send rollback, view shutdown, full or locked roster pings, mention limits, manager rechecks, the exact command set, deletion commands and some repair, job and picker behavior. | Tests were added or tightened, stale names fixed, and an expected log line is now captured. |
+| Tests missed failed-send rollback, view shutdown, full or locked roster pings, checks that reminders never mention a role or `@everyone`, manager rechecks, the exact command set, deletion commands and some repair, job and picker behavior. | Tests were added or tightened, stale names fixed, and an expected log line is now captured. |
+| A network error while deleting roster posts or old reminders reached the caller instead of being handled like a Discord error. | Both delete paths now handle it: the failure is logged and the message is kept for another attempt. |
 | The README did not note the one deferred import or say where files sit in an upload zip. | Both are documented, and the project layout section moved above hosting. |
 
 Rejected, with reasons:
@@ -49,15 +50,14 @@ Rejected, with reasons:
 Verification: **265 tests pass** on Python 3.14.9 and on Python 3.12.10, where installing from the hashed lock with
 `--require-hashes` and `pip check` succeed. Ruff `E9,F,B,ASYNC` passes. `bot.py` stops with a clear error without
 `DISCORD_TOKEN` and fails to import without the `rosterbot/` folder, and the package registers exactly 16 commands, all of
-which serialize. A copy of the existing database was upgraded twice and loaded with its signup rows unchanged. `bot.py`
-and the package total 3,618 lines, against 3,611 in the single file.
+which serialize. A copy of the existing database was upgraded twice and loaded with the same number of signup rows.
+`bot.py` and the package total 3,618 lines, against 3,611 in the single file when the restructure began.
 
 Remaining: a partly failed `/deleteroster` leaves the roster active until a manager retries or it expires two hours after
 its start. A reminder that keeps failing, for example without Send Messages, is retried and logged on every pass until its
 window ends. A legacy roster with no server ID, a deleted channel and no start time can keep a role removal waiting,
 retried and logged every minute. If a step fails after a signup is saved, the user sees "Something went wrong" although
-the change was kept. A network error while deleting roster posts or old reminders is not handled like a Discord error and
-reaches the caller. Live Discord delivery, rate limits, reconnects and the hosted runtime were not exercised.
+the change was kept. Live Discord delivery, rate limits, reconnects and the hosted runtime were not exercised.
 
 ---
 

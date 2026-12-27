@@ -20,7 +20,7 @@ These are the 21 standard raid jobs, grouped using the official [FFXIV job guide
 Limited jobs are excluded from this standard raid composition. No game artwork is bundled.
 
 New raids use one blue-and-gold roster card showing occupancy, jobs, mount counts, and readiness.
-Old separate signup/roster posts consolidate on their next successful refresh.
+Old separate roster posts are removed when the roster is deleted or expires.
 
 ## Running a Raid
 
