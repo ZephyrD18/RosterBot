@@ -129,7 +129,7 @@ async def delete_raid_messages(channel, raid: dict):
             await message.delete()
         except discord.NotFound:
             pass
-        except discord.HTTPException:
+        except REQUEST_ERRORS:
             logger.exception("Could not delete raid message %s", message_id)
             deleted = False
 
@@ -148,7 +148,7 @@ async def delete_start_reminders(channel, raid: dict) -> bool:
             await channel.get_partial_message(message_id).delete()
         except discord.NotFound:
             pass
-        except discord.HTTPException:
+        except REQUEST_ERRORS:
             logger.exception("Could not delete start reminder %s", message_id)
             remaining.append(message_id)
     if remaining != message_ids:

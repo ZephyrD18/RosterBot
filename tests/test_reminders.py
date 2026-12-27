@@ -204,6 +204,16 @@ class StartReminderTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(await posts.delete_start_reminders(self.channel, raid))
         self.assertEqual((await storage.fetch_signup(123))["start_reminder_message_ids"], [])
 
+    async def test_network_error_during_post_deletion_is_handled_like_an_http_error(self):
+        raid = self.raid()
+        raid["start_reminder_message_ids"] = [1000]
+        await storage.insert_raid(raid)
+        self.channel.messages[1000] = ReminderMessage(1000, error=aiohttp.ServerDisconnectedError())
+        for delete in (posts.delete_start_reminders, posts.delete_raid_messages):
+            with self.subTest(delete=delete.__name__), self.assertLogs("rosterbot", level="ERROR"):
+                self.assertFalse(await delete(self.channel, raid))
+        self.assertEqual((await storage.fetch_signup(123))["start_reminder_message_ids"], [1000])
+
     async def test_restart_after_start_removes_old_message_without_a_duplicate_ping(self):
         raid = self.raid(scheduled_at=self.now - 90)
         raid["start_reminder_message_ids"] = [1000]
@@ -579,7 +589,6 @@ class ReminderFailureTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("could not be removed", reply)
         self.assertIn("by hand", reply)
         self.assertNotIn("removed what was sent", reply)
-
 
     async def test_manual_reminder_failure_removes_what_was_sent_and_says_so(self):
         await storage.insert_raid(self.two_batch_raid(scheduled_at=self.now + 86400))
